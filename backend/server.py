@@ -1,89 +1,380 @@
-from fastapi import FastAPI, APIRouter
 from dotenv import load_dotenv
-from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
-import os
-import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
-import uuid
-from datetime import datetime, timezone
-
+import os
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-# MongoDB connection
+from fastapi import FastAPI, APIRouter, HTTPException, Request, Depends
+from starlette.middleware.cors import CORSMiddleware
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, Field, EmailStr, BeforeValidator, ConfigDict
+from typing import List, Optional, Annotated, Any
+from datetime import datetime, timezone, timedelta, date
+from bson import ObjectId
+import logging
+import bcrypt
+import jwt
+import requests
+
+# ---------------- DB ----------------
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
-app = FastAPI()
-
-# Create a router with the /api prefix
+app = FastAPI(title="Options Desk API")
 api_router = APIRouter(prefix="/api")
 
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger("optionsdesk")
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+JWT_ALGORITHM = "HS256"
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+# ---------------- Model helpers ----------------
+def _to_str(v: Any) -> Any:
+    if isinstance(v, ObjectId):
+        return str(v)
+    return v
 
-# Add your routes to the router instead of directly to app
+PyObjectId = Annotated[str, BeforeValidator(_to_str)]
+
+# ---------------- Auth helpers ----------------
+def hash_password(password: str) -> str:
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+def verify_password(plain: str, hashed: str) -> bool:
+    try:
+        return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
+    except Exception:
+        return False
+
+def get_jwt_secret() -> str:
+    return os.environ["JWT_SECRET"]
+
+def create_access_token(user_id: str, email: str) -> str:
+    payload = {"sub": user_id, "email": email,
+               "exp": datetime.now(timezone.utc) + timedelta(days=7), "type": "access"}
+    return jwt.encode(payload, get_jwt_secret(), algorithm=JWT_ALGORITHM)
+
+async def get_current_user(request: Request) -> dict:
+    token = None
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        token = auth_header[7:]
+    if not token:
+        token = request.cookies.get("access_token")
+    if not token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        payload = jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
+        user = await db.users.find_one({"_id": ObjectId(payload["sub"])})
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+        user["_id"] = str(user["_id"])
+        user.pop("password_hash", None)
+        return user
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token expired")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+# ---------------- Schemas ----------------
+class RegisterInput(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=6)
+    name: str = "Trader"
+
+class LoginInput(BaseModel):
+    email: EmailStr
+    password: str
+
+class PositionInput(BaseModel):
+    ticker: str
+    strategy: str  # covered_call | cash_secured_put | long_call | long_put
+    contracts: int = Field(ge=1)
+    strike: float
+    expiry: str  # YYYY-MM-DD
+    premium: float  # per share credit(received) or debit(paid)
+    current_underlying: float
+    current_option_price: Optional[float] = None
+    cost_basis: Optional[float] = None  # underlying entry price (for covered call)
+    opened_at: Optional[str] = None
+    notes: Optional[str] = ""
+
+# ---------------- Analysis engine ----------------
+SHORT_STRATEGIES = {"covered_call", "cash_secured_put"}
+CALL_STRATEGIES = {"covered_call", "long_call"}
+
+def compute_analysis(p: dict) -> dict:
+    strategy = p["strategy"]
+    is_short = strategy in SHORT_STRATEGIES
+    is_call = strategy in CALL_STRATEGIES
+    mult = p["contracts"] * 100
+    S = float(p["current_underlying"])
+    K = float(p["strike"])
+    premium = float(p["premium"])
+
+    intrinsic = max(0.0, S - K) if is_call else max(0.0, K - S)
+
+    # days to expiry
+    try:
+        exp = datetime.strptime(p["expiry"], "%Y-%m-%d").date()
+        dte = (exp - date.today()).days
+    except Exception:
+        dte = 0
+
+    mark = p.get("current_option_price")
+    estimated = mark is None
+    if mark is None:
+        mark = round(intrinsic, 2)  # conservative estimate when no live/entered mark
+    mark = float(mark)
+    extrinsic = max(0.0, mark - intrinsic)
+
+    # moneyness
+    if is_call:
+        itm = S > K
+    else:
+        itm = S < K
+    if abs(S - K) / K < 0.005:
+        moneyness = "ATM"
+    else:
+        moneyness = "ITM" if itm else "OTM"
+
+    # P/L on the option leg
+    if is_short:
+        option_pl = (premium - mark) * mult
+        max_profit = premium * mult
+        pct_captured = ((premium - mark) / premium) if premium > 0 else 0.0
+    else:
+        option_pl = (mark - premium) * mult
+        max_profit = None
+        pct_captured = None
+
+    # Covered call whole-position economics
+    covered = None
+    if strategy == "covered_call" and p.get("cost_basis") is not None:
+        basis = float(p["cost_basis"])
+        stock_pl = (S - basis) * mult
+        premium_credit = premium * mult
+        if_assigned = (K - basis + premium) * mult
+        covered = {
+            "cost_basis": basis,
+            "stock_pl": round(stock_pl, 2),
+            "premium_credit": round(premium_credit, 2),
+            "total_pl_now": round(stock_pl + option_pl, 2),
+            "profit_if_assigned": round(if_assigned, 2),
+        }
+
+    signal = compute_signal(strategy, is_short, is_call, itm, moneyness, dte, pct_captured, extrinsic, premium)
+
+    return {
+        "moneyness": moneyness,
+        "itm": itm,
+        "intrinsic_value": round(intrinsic, 2),
+        "extrinsic_value": round(extrinsic, 2),
+        "mark": round(mark, 2),
+        "mark_estimated": estimated,
+        "dte": dte,
+        "option_pl": round(option_pl, 2),
+        "max_profit": round(max_profit, 2) if max_profit is not None else None,
+        "pct_captured": round(pct_captured * 100, 1) if pct_captured is not None else None,
+        "buyback_cost": round(mark * mult, 2),
+        "covered": covered,
+        "signal": signal,
+    }
+
+def compute_signal(strategy, is_short, is_call, itm, moneyness, dte, pct_captured, extrinsic, premium):
+    # For sold calls / puts: guidance on when to buy back and sell again
+    if is_short:
+        if pct_captured is not None and pct_captured >= 0.8 and dte > 3:
+            return {"label": "BUY BACK & SELL AGAIN", "tone": "profit",
+                    "reason": f"You've captured ~{round(pct_captured*100)}% of max premium. Buy the option back cheap to lock the gain, then sell a fresh contract to reset time decay."}
+        if itm and dte <= 7:
+            direction = "up & out" if is_call else "down & out"
+            return {"label": f"ROLL {direction.upper()}", "tone": "loss",
+                    "reason": f"Option is IN THE MONEY with only {dte} day(s) left — high assignment risk. Roll to a later expiry (and better strike) to avoid being called/put away."}
+        if itm:
+            return {"label": "MONITOR — ITM", "tone": "warning",
+                    "reason": f"In the money with {dte} days left. Hold for now, but watch it. If it stays ITM near expiry, plan to roll."}
+        if dte <= 5:
+            return {"label": "LET EXPIRE / ROLL", "tone": "action",
+                    "reason": f"Out of the money with {dte} day(s) left. Let it expire worthless to keep the full premium, then sell the next one."}
+        return {"label": "HOLD", "tone": "hold",
+                "reason": f"Out of the money with {dte} days and {round((extrinsic/premium)*100) if premium>0 else 0}% time value remaining. Let theta work — no action yet."}
+    # Long options
+    if itm:
+        return {"label": "IN THE MONEY", "tone": "profit",
+                "reason": f"Your long option is ITM with {dte} days left. Consider taking profit or selling to close if the move has played out."}
+    if dte <= 7:
+        return {"label": "TIME DECAY RISK", "tone": "loss",
+                "reason": f"Out of the money with only {dte} day(s) left. Time decay is accelerating — decide to hold for a move or close to salvage value."}
+    return {"label": "HOLD", "tone": "hold",
+            "reason": f"Out of the money with {dte} days left. Needs the underlying to move toward your strike."}
+
+def serialize_position(doc: dict) -> dict:
+    d = dict(doc)
+    d["id"] = str(d.pop("_id"))
+    d.pop("user_id", None)
+    d["analysis"] = compute_analysis(d)
+    return d
+
+# ---------------- Auth routes ----------------
+@api_router.post("/auth/register")
+async def register(body: RegisterInput):
+    email = body.email.lower()
+    if await db.users.find_one({"email": email}):
+        raise HTTPException(status_code=400, detail="Email already registered")
+    doc = {"email": email, "password_hash": hash_password(body.password),
+           "name": body.name, "role": "user", "created_at": datetime.now(timezone.utc).isoformat()}
+    res = await db.users.insert_one(doc)
+    uid = str(res.inserted_id)
+    token = create_access_token(uid, email)
+    return {"access_token": token, "user": {"id": uid, "email": email, "name": body.name, "role": "user"}}
+
+@api_router.post("/auth/login")
+async def login(body: LoginInput):
+    email = body.email.lower()
+    user = await db.users.find_one({"email": email})
+    if not user or not verify_password(body.password, user["password_hash"]):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    uid = str(user["_id"])
+    token = create_access_token(uid, email)
+    return {"access_token": token,
+            "user": {"id": uid, "email": email, "name": user.get("name", "Trader"), "role": user.get("role", "user")}}
+
+@api_router.get("/auth/me")
+async def me(user: dict = Depends(get_current_user)):
+    return {"id": user["_id"], "email": user["email"], "name": user.get("name", "Trader"), "role": user.get("role", "user")}
+
+@api_router.post("/auth/logout")
+async def logout(user: dict = Depends(get_current_user)):
+    return {"ok": True}
+
+# ---------------- Position routes ----------------
+@api_router.get("/positions")
+async def list_positions(user: dict = Depends(get_current_user)):
+    docs = await db.positions.find({"user_id": user["_id"]}).sort("created_at", -1).to_list(500)
+    return [serialize_position(d) for d in docs]
+
+@api_router.post("/positions")
+async def create_position(body: PositionInput, user: dict = Depends(get_current_user)):
+    doc = body.model_dump()
+    doc["ticker"] = doc["ticker"].upper().strip()
+    doc["user_id"] = user["_id"]
+    doc["created_at"] = datetime.now(timezone.utc).isoformat()
+    if not doc.get("opened_at"):
+        doc["opened_at"] = date.today().isoformat()
+    res = await db.positions.insert_one(doc)
+    saved = await db.positions.find_one({"_id": res.inserted_id})
+    return serialize_position(saved)
+
+@api_router.put("/positions/{pid}")
+async def update_position(pid: str, body: PositionInput, user: dict = Depends(get_current_user)):
+    existing = await db.positions.find_one({"_id": ObjectId(pid), "user_id": user["_id"]})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Position not found")
+    upd = body.model_dump()
+    upd["ticker"] = upd["ticker"].upper().strip()
+    await db.positions.update_one({"_id": ObjectId(pid)}, {"$set": upd})
+    saved = await db.positions.find_one({"_id": ObjectId(pid)})
+    return serialize_position(saved)
+
+@api_router.delete("/positions/{pid}")
+async def delete_position(pid: str, user: dict = Depends(get_current_user)):
+    res = await db.positions.delete_one({"_id": ObjectId(pid), "user_id": user["_id"]})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Position not found")
+    return {"ok": True}
+
+# ---------------- Live quote (Alpha Vantage, optional) ----------------
+@api_router.get("/quote/{symbol}")
+async def get_quote(symbol: str, user: dict = Depends(get_current_user)):
+    key = os.environ.get("ALPHA_VANTAGE_KEY", "").strip()
+    if not key:
+        raise HTTPException(status_code=400, detail="Live data not configured. Add an Alpha Vantage API key to enable live quotes.")
+    try:
+        r = requests.get("https://www.alphavantage.co/query",
+                         params={"function": "GLOBAL_QUOTE", "symbol": symbol.upper(), "apikey": key}, timeout=15)
+        data = r.json().get("Global Quote", {})
+        price = data.get("05. price")
+        if not price:
+            raise HTTPException(status_code=400, detail="No quote available (rate limit or invalid symbol).")
+        return {"symbol": symbol.upper(), "price": float(price),
+                "change_percent": data.get("10. change percent", ""),
+                "last_trading_day": data.get("07. latest trading day", "")}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Quote error: {e}")
+
+# ---------------- AI insights ----------------
+@api_router.post("/positions/{pid}/insights")
+async def position_insights(pid: str, user: dict = Depends(get_current_user)):
+    doc = await db.positions.find_one({"_id": ObjectId(pid), "user_id": user["_id"]})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Position not found")
+    pos = serialize_position(doc)
+    a = pos["analysis"]
+    prompt = f"""You are an experienced options strategist. Explain in plain English, in a concise, structured way, when and how the trader should manage this position — specifically whether to buy the option back and sell a new one, roll it, hold, or let it expire.
+
+POSITION
+- Ticker: {pos['ticker']}
+- Strategy: {pos['strategy']}
+- Contracts: {pos['contracts']}
+- Strike: {pos['strike']}
+- Expiry: {pos['expiry']} ({a['dte']} days left)
+- Premium per share: {pos['premium']}
+- Current underlying price: {pos['current_underlying']}
+- Moneyness: {a['moneyness']}
+- Intrinsic value: {a['intrinsic_value']}, Extrinsic (time) value: {a['extrinsic_value']}
+- Current option P/L: {a['option_pl']}
+- % of max premium captured: {a['pct_captured']}
+- System signal: {a['signal']['label']} — {a['signal']['reason']}
+
+Respond with 3 short sections using markdown headings:
+### Where this stands
+### What to do now
+### The buy-back & sell-again plan
+Keep it under 220 words. Be specific about thresholds (e.g. capture 80%+ then roll). Do not give generic disclaimers."""
+    try:
+        from emergentintegrations.llm.chat import LlmChat, UserMessage
+        chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"],
+                       session_id=f"insight-{pid}",
+                       system_message="You are a precise, practical options trading coach.").with_model("anthropic", "claude-sonnet-4-6")
+        reply = await chat.send_message(UserMessage(text=prompt))
+        text = reply if isinstance(reply, str) else getattr(reply, "content", str(reply))
+        return {"insight": text}
+    except Exception as e:
+        logger.exception("AI insight failed")
+        raise HTTPException(status_code=500, detail=f"AI insight failed: {e}")
+
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "Options Desk API"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
-
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
-
-# Include the router in the main app
 app.include_router(api_router)
 
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
+    allow_origins=[os.environ.get("FRONTEND_URL", "http://localhost:3000"), "http://localhost:3000"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
+@app.on_event("startup")
+async def startup():
+    await db.users.create_index("email", unique=True)
+    admin_email = os.environ.get("ADMIN_EMAIL", "admin@example.com").lower()
+    admin_password = os.environ.get("ADMIN_PASSWORD", "admin123")
+    existing = await db.users.find_one({"email": admin_email})
+    if existing is None:
+        await db.users.insert_one({"email": admin_email, "password_hash": hash_password(admin_password),
+                                   "name": "Admin", "role": "admin", "created_at": datetime.now(timezone.utc).isoformat()})
+        logger.info("Seeded admin user")
+    elif not verify_password(admin_password, existing["password_hash"]):
+        await db.users.update_one({"email": admin_email}, {"$set": {"password_hash": hash_password(admin_password)}})
 
 @app.on_event("shutdown")
-async def shutdown_db_client():
+async def shutdown():
     client.close()
