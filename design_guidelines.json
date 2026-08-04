@@ -1,0 +1,101 @@
+{
+  "theme": "dark",
+  "archetype": "ARCHETYPE 4: SWISS & HIGH-CONTRAST / TERMINAL",
+  "description": "A high-end, Bloomberg-style dark trading terminal for stock options analysis. It prioritizes data density, precise legibility, and high-contrast signal colors (Neon Green/Signal Red) against an obsidian/deep-charcoal background. Pure functionality with a retro-futuristic edge.",
+  "typography": {
+    "strategy": "The 'Old Money Tech' & 'Swiss Brutalist' Hybrid",
+    "primary_font": "IBM Plex Sans",
+    "primary_font_usage": "Headings, standard body text, buttons, labels",
+    "secondary_font": "JetBrains Mono",
+    "secondary_font_usage": "All numerical data, tickers, stock prices, P/L metrics, tabular data",
+    "hierarchy": {
+      "h1": "text-4xl tracking-tighter font-medium",
+      "h2": "text-2xl tracking-tight font-medium",
+      "h3": "text-lg tracking-tight font-medium",
+      "body": "text-sm text-zinc-300 leading-relaxed",
+      "data_large": "font-mono text-3xl font-medium tracking-tight",
+      "data_medium": "font-mono text-lg font-medium",
+      "data_small": "font-mono text-xs uppercase tracking-[0.1em]"
+    }
+  },
+  "colors": {
+    "background": {
+      "base": "#09090B",
+      "surface": "#121214",
+      "surface_hover": "#1E1E24",
+      "border": "#27272A"
+    },
+    "text": {
+      "primary": "#FFFFFF",
+      "secondary": "#A1A1AA",
+      "muted": "#71717A"
+    },
+    "signals": {
+      "profit": "#10B981",
+      "profit_bg": "rgba(16, 185, 129, 0.1)",
+      "loss": "#EF4444",
+      "loss_bg": "rgba(239, 68, 68, 0.1)",
+      "action": "#3B82F6",
+      "action_hover": "#2563EB",
+      "warning": "#F59E0B"
+    },
+    "forbidden_colors": ["#1B93A4", "#7351B7", "#000000 (use #09090B instead)"]
+  },
+  "layouts": {
+    "strategy": "MODE B: High Density Grid (Bento/Terminal Protocol)",
+    "container": "w-full max-w-[1600px] mx-auto px-4 md:px-6 lg:px-8",
+    "grid_system": "grid grid-cols-1 md:grid-cols-4 lg:grid-cols-12 gap-4",
+    "spacing": "Tight, efficient spacing to maximize viewport utilization for data. Use p-4 for internal card padding.",
+    "borders": "Exposed skeleton look. Use border-collapse patterns or 1px solid borders (border-zinc-800) for all cards."
+  },
+  "visual_enhancers": {
+    "surfaces": "Use 'GRID BORDERS' technical look. Flat solid backgrounds. NEVER use glassmorphism on the main data grid to ensure 100% optical clarity of numbers.",
+    "shadows": "Minimal. Rely on 1px borders and slight background color shifts (surface to base) rather than drop shadows.",
+    "radius": "rounded-sm (2px) or rounded-md (6px) maximum. Sharp, precise edges.",
+    "animations": "Minimal. Focus on immediate feedback. Flash green/red on data change if possible. Button clicks should be crisp (scale 0.98)."
+  },
+  "components": {
+    "cards": "Flat background (zinc-950), 1px solid border (zinc-800), rounded-md.",
+    "buttons": "Sharp edges, solid colors for primary actions. Use signal action blue for primary CTA.",
+    "tables": "Dense. Use TanStack Table via Shadcn. font-mono for all numeric columns. Right-align numbers. Sticky headers.",
+    "inputs": "Shadcn inputs. Solid background (zinc-900), 1px border. Focus state must have a high-contrast ring (ring-zinc-400 or ring-blue-500).",
+    "charts": "Recharts via Shadcn chart components. Use lightweight line charts/sparklines for quick P/L visualization.",
+    "dialogs": "Use Shadcn Dialog for adding/editing options positions. Dark overlay (bg-black/80 backdrop-blur-sm)."
+  },
+  "responsive": {
+    "breakpoint": "mobile-first",
+    "layout": "Stack bento grid into a single column. Use 'Single Hero Number' principle at the top (Total P/L or Portfolio Value).",
+    "navigation": "Minimal top bar (Logo/Profile). Use Bottom Navigation Bar for high-frequency mobile actions (Dashboard, Add Trade, Insights).",
+    "typography": "Scale down h1 to text-3xl. Ensure font-mono data is at least 14px to prevent iOS zoom.",
+    "overflow_guard": "Ensure tables have horizontal scroll wrappers (overflow-x-auto) and do not break the page width.",
+    "tap_targets": "Ensure all buttons, table rows, and interactive elements are at least 44px by 44px on mobile."
+  },
+  "image_urls": {
+    "background_texture": {
+      "url": "https://images.unsplash.com/photo-1644088379091-d574269d422f?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzOTB8MHwxfHNlYXJjaHwxfHxhYnN0cmFjdCUyMGRhcmslMjBmaW5hbmNlJTIwZGF0YSUyMHZpc3VhbGl6YXRpb258ZW58MHx8fHwxNzgyODM5NTY2fDA&ixlib=rb-4.1.0&q=85",
+      "description": "Abstract dark blue digital mesh, can be used at 5-10% opacity in the hero/auth screen background to add depth without distracting from data."
+    }
+  },
+  "instructions_to_main_agent": [
+    "Strictly follow the Dark Theme colors defined in this JSON.",
+    "DO NOT use generic sans-serif fonts for numbers. You MUST implement a monospace font (JetBrains Mono or IBM Plex Mono) for ALL numerical data, tickers, stock prices, and P/L to achieve the Bloomberg Terminal aesthetic.",
+    "Implement a Bottom Navigation Bar for mobile devices instead of a Hamburger menu, as this is a high-frequency trading dashboard.",
+    "For the 'AI Insights Panel', use a slightly different background color (e.g., zinc-900) or subtle border glow to differentiate it from standard data cards.",
+    "NEVER use transparent backgrounds on dropdowns or modals over the data grid.",
+    "Install and use `lucide-react` or `@phosphor-icons/react` for icons.",
+    "Ensure the 'Buy-Back & Roll Signal' cards use high-contrast signal colors (Neon Green/Red) conditionally based on moneyness."
+  ],
+  "accessibility": {
+    "contrast": "Ensure APCA contrast compliance. All text on zinc-950 must be at least zinc-400.",
+    "data_testid": "MANDATORY. Add `data-testid` to all interactive elements, table rows, and metrics (e.g., `data-testid='pl-value'`, `data-testid='add-position-btn'`).",
+    "focus": "Clear focus rings on all inputs and buttons."
+  },
+  "UNIVERSAL_GUIDELINES_FOR_MAIN_AGENT": [
+    "Do not center align the app container. Trading dashboards require dense left/right aligned structures.",
+    "Use 2-3x more spacing in layout wrappers, but keep data rows tight and tabular.",
+    "Use sonner for all toast notifications.",
+    "Avoid AI emoji icons.",
+    "Never apply universal transition ('transition: all'). Target specific properties.",
+    "Prioritize using pre-existing components from src/components/ui."
+  ]
+}
