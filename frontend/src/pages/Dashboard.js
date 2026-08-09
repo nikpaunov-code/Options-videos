@@ -5,6 +5,7 @@ import { money, strategyLabel, toneClasses, moneynessClasses } from "@/lib/forma
 import PositionDialog from "@/components/PositionDialog";
 import PositionDetail from "@/components/PositionDetail";
 import AlertsBar from "@/components/AlertsBar";
+import AlertHistory from "@/components/AlertHistory";
 import { Button } from "@/components/ui/button";
 import { LineChart, Plus, LogOut, TrendingUp, TrendingDown, Wallet, Activity, RefreshCw, BellRing, ArrowUpRight, ArrowDownRight } from "lucide-react";
 import { toast } from "sonner";
@@ -64,6 +65,7 @@ export default function Dashboard() {
               <RefreshCw className="h-4 w-4" />
             </button>
             <AlertsBar onAlerts={setAlerts} />
+            <AlertHistory />
             <span className="hidden sm:block font-mono text-xs text-zinc-500">{user?.email}</span>
             <Button data-testid="add-position-btn" size="sm" onClick={() => { setEditing(null); setDialogOpen(true); }}
               className="bg-blue-600 hover:bg-blue-500 h-8 active:scale-[0.98] transition-transform">

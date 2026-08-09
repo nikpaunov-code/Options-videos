@@ -396,6 +396,14 @@ async def refresh_position_gex(pid: str, user: dict = Depends(get_current_user))
     return gex
 
 # ---------------- Price alerts ----------------
+async def _log_alert(user_id, d, tkr, atype, price, level):
+    today = date.today().isoformat()
+    key = {"user_id": user_id, "position_id": str(d["_id"]), "type": atype, "level": level, "day": today}
+    await db.alert_history.update_one(key, {"$setOnInsert": {
+        **key, "ticker": tkr, "strategy": d.get("strategy"), "strike": d.get("strike"),
+        "expiry": d.get("expiry"), "price_at_trigger": price,
+        "triggered_at": datetime.now(timezone.utc).isoformat()}}, upsert=True)
+
 @api_router.get("/alerts/scan")
 async def scan_alerts(user: dict = Depends(get_current_user)):
     docs = await db.positions.find({"user_id": user["_id"], "alerts_enabled": True}).to_list(500)
@@ -414,11 +422,50 @@ async def scan_alerts(user: dict = Depends(get_current_user)):
             triggered.append({"position_id": str(d["_id"]), "ticker": tkr, "type": "sell",
                               "price": price, "level": up,
                               "message": f"{tkr} hit ${price} — reached your upper level (${up}). Sell / roll calls into this zone."})
+            await _log_alert(user["_id"], d, tkr, "sell", price, up)
         if lo is not None and price <= lo:
             triggered.append({"position_id": str(d["_id"]), "ticker": tkr, "type": "buyback",
                               "price": price, "level": lo,
                               "message": f"{tkr} dropped to ${price} — reached your buy-back level (${lo}). Close short calls cheap, then sell again."})
+            await _log_alert(user["_id"], d, tkr, "buyback", price, lo)
     return {"checked_at": datetime.now(timezone.utc).isoformat(), "quotes": quotes, "triggered": triggered}
+
+@api_router.get("/alerts/history")
+async def alert_history(user: dict = Depends(get_current_user)):
+    logs = await db.alert_history.find({"user_id": user["_id"]}).sort("triggered_at", -1).to_list(300)
+    quotes = {}
+    out = []
+    for lg in logs:
+        tkr = lg["ticker"]
+        cur = None
+        try:
+            if tkr not in quotes:
+                quotes[tkr] = (await fetch_quote(tkr, max_age_min=30))["price"]
+            cur = quotes[tkr]
+        except HTTPException:
+            cur = None
+        p0 = lg.get("price_at_trigger")
+        move = round(cur - p0, 2) if (cur is not None and p0) else None
+        move_pct = round((move / p0) * 100, 2) if (move is not None and p0) else None
+        out.append({
+            "id": str(lg["_id"]), "ticker": tkr, "type": lg["type"], "level": lg["level"],
+            "strategy": lg.get("strategy"), "strike": lg.get("strike"), "expiry": lg.get("expiry"),
+            "price_at_trigger": p0, "current_price": cur, "move": move, "move_pct": move_pct,
+            "triggered_at": lg["triggered_at"], "day": lg.get("day"),
+        })
+    return out
+
+@api_router.delete("/alerts/history")
+async def clear_alert_history(user: dict = Depends(get_current_user)):
+    res = await db.alert_history.delete_many({"user_id": user["_id"]})
+    return {"deleted": res.deleted_count}
+
+@api_router.delete("/alerts/history/{hid}")
+async def delete_alert_history(hid: str, user: dict = Depends(get_current_user)):
+    res = await db.alert_history.delete_one({"_id": ObjectId(hid), "user_id": user["_id"]})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="History item not found")
+    return {"ok": True}
 
 # ---------------- Technical levels ----------------
 @api_router.get("/positions/{pid}/levels")

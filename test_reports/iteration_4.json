@@ -1,0 +1,39 @@
+{
+  "summary": "Alert History feature tested end-to-end. Backend: 7/7 new tests pass and 43/43 total (36 pre-existing + 7 new) — /api/alerts/scan writes to alert_history on every trigger, dedupe by (user_id, position_id, type, level, day) verified (second scan same day yields identical row count), /api/alerts/history returns newest-first rows with all required fields (ticker/type/level/strategy/strike/expiry/price_at_trigger/current_price/move/move_pct/triggered_at/day), current_price + move + move_pct are computed live at read time (fetch_quote), DELETE /alerts/history clears all, DELETE /alerts/history/{hid} removes one and returns 404 when not found/not owned, all 3 endpoints return 401 without Bearer token. Frontend E2E (Playwright, admin login → arm AAPL alerts with upper<spot & lower>spot → scan → open history dialog): alert-history-btn present, alert-history-dialog opens, history-table renders with the 8 expected columns (When/Ticker/Signal/Level/@Trigger/Now/Move/actions), 4 rows visible with SELL (blue) and BUY BACK (emerald) badges, clear-history-btn visible when rows exist, per-row del-history-{id} deletes one row (count 4→3), Clear empties list to empty-state message. Demo state restored (alerts disabled, upper/lower cleared, history wiped) both by pytest module teardown and by explicit UI-cleanup step.",
+  "backend_issues": { "critical": [], "minor": [] },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      { "screen": "AlertHistory Dialog", "issues": ["Radix DialogContent still missing aria-describedby / DialogDescription (accessibility console warning; same carry-over pattern as PositionDialog)."] }
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_alert_history.py",
+    "/app/test_reports/pytest/alert_history.xml",
+    "/app/test_reports/pytest/all.xml"
+  ],
+  "action_items": [
+    "Optional a11y: add <DialogDescription/> (or aria-describedby) inside AlertHistory DialogContent — same one-liner fix that would also clean up PositionDialog warning.",
+    "Nice-to-have: /api/alerts/history performs one fetch_quote per unique ticker on every call — fine now (AAPL only, 30-min cache) but for larger portfolios consider a single bulk quote call.",
+    "Nice-to-have: the sell/buyback badges use similar shades (blue vs emerald); both look good on dark bg — no action, just noting."
+  ],
+  "critical_code_review_comments": [
+    "_log_alert() correctly uses $setOnInsert with a compound key (user_id, position_id, type, level, day) — dedupe is atomic & idempotent per day. Good.",
+    "GET /alerts/history swallows fetch_quote failures per-ticker and returns current_price=null / move=null — consumer already handles null (renders '—'). Good defensive design.",
+    "DELETE /alerts/history/{hid} correctly filters on user_id so cross-user attempts return 404 (not 403) — acceptable, avoids leaking existence.",
+    "AlertHistory.js uses window.confirm for Clear — works but not ideal UX inside a dark modal. Consider a Radix AlertDialog for consistency (low priority).",
+    "Carry-over: server.py still has deprecated @app.on_event startup/shutdown; migrate to FastAPI lifespan.",
+    "Carry-over: _ow_get() now DOES check r.status_code >= 400 (fixed since iter-3 review) — good."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_alert_history.py"
+  ],
+  "success_rate": { "backend": "100% (43/43)", "frontend": "100%" },
+  "test_credentials": "admin@optionsdesk.com / admin123 — works.",
+  "seed_data_creation": "During tests AAPL position was armed (alerts_enabled=true, alert_upper=spot-5, alert_lower=spot+5) and scanned twice. At end of BOTH the pytest suite (module teardown fixture) and the Playwright run, alert_history was cleared and AAPL was restored to alerts_enabled=false / alert_upper=null / alert_lower=null. Demo is clean.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Testids: alert-history-btn (header), alert-history-dialog, history-table, history-row-{TICKER}, clear-history-btn, del-history-{id}. Backend endpoints: GET /api/alerts/history, DELETE /api/alerts/history, DELETE /api/alerts/history/{hid}. Dedupe key = (user_id, position_id, type, level, day-YYYY-MM-DD). To generate history quickly: PUT /positions/{id} with alerts_enabled=true + alert_upper < spot (fires SELL) + alert_lower > spot (fires BUYBACK), then GET /alerts/scan. Admin has 1 AAPL covered_call, spot ~$313.",
+  "rca of the issue": "N/A — feature works as spec'd; no bugs found."
+}
