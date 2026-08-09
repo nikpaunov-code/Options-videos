@@ -112,7 +112,7 @@ export default function Dashboard() {
           <div className="xl:col-span-5">
             <div className="xl:sticky xl:top-20">
               {selected ? (
-                <PositionDetail position={selected} onEdit={() => { setEditing(selected); setDialogOpen(true); }} onDelete={() => del(selected.id)} />
+                <PositionDetail position={selected} onEdit={() => { setEditing(selected); setDialogOpen(true); }} onDelete={() => del(selected.id)} onRefresh={load} />
               ) : (
                 <div className="border border-zinc-800 rounded-md bg-[#121214] p-8 text-center text-zinc-500 text-sm">
                   Select a position to see full analysis, payoff chart and the AI buy-back plan.

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { STRATEGIES } from "@/lib/format";
 import { api, formatApiErrorDetail } from "@/lib/api";
+import { Zap } from "lucide-react";
 import { toast } from "sonner";
 
 const empty = {
@@ -16,6 +17,7 @@ const empty = {
 export default function PositionDialog({ open, onOpenChange, onSaved, editing }) {
   const [form, setForm] = useState(empty);
   const [saving, setSaving] = useState(false);
+  const [fetchingQuote, setFetchingQuote] = useState(false);
 
   React.useEffect(() => {
     if (open) {
@@ -32,6 +34,20 @@ export default function PositionDialog({ open, onOpenChange, onSaved, editing })
   }, [open, editing]);
 
   const set = (k) => (e) => setForm({ ...form, [k]: e?.target ? e.target.value : e });
+
+  const fetchLive = async () => {
+    if (!form.ticker) { toast.error("Enter a ticker first"); return; }
+    setFetchingQuote(true);
+    try {
+      const { data } = await api.get(`/quote/${form.ticker.trim()}`);
+      setForm((f) => ({ ...f, current_underlying: data.price }));
+      toast.success(`${data.symbol} live: $${data.price} (${data.change_percent})`);
+    } catch (err) {
+      toast.error(formatApiErrorDetail(err.response?.data?.detail) || "Live quote failed");
+    } finally {
+      setFetchingQuote(false);
+    }
+  };
 
   const submit = async (e) => {
     e.preventDefault();
@@ -105,7 +121,13 @@ export default function PositionDialog({ open, onOpenChange, onSaved, editing })
             <Input data-testid="premium-input" type="number" step="0.01" value={form.premium} onChange={set("premium")} placeholder="2.50" required className={inputCls} />
           </div>
           <div>
-            <Label className="text-xs text-zinc-400">Current underlying ($)</Label>
+            <div className="flex items-center justify-between">
+              <Label className="text-xs text-zinc-400">Current underlying ($)</Label>
+              <button type="button" data-testid="live-price-btn" onClick={fetchLive} disabled={fetchingQuote}
+                className="flex items-center gap-1 text-[10px] font-mono uppercase tracking-wider text-emerald-400 hover:text-emerald-300 disabled:opacity-50 transition-colors">
+                <Zap className="h-3 w-3" /> {fetchingQuote ? "…" : "Live"}
+              </button>
+            </div>
             <Input data-testid="underlying-input" type="number" step="0.01" value={form.current_underlying} onChange={set("current_underlying")} placeholder="155" required className={inputCls} />
           </div>
           <div>

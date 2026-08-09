@@ -1,9 +1,10 @@
-import React from "react";
+import React, { useState } from "react";
 import { money, strategyLabel, toneClasses, moneynessClasses } from "@/lib/format";
 import PLChart from "@/components/PLChart";
 import AIInsights from "@/components/AIInsights";
-import { Button } from "@/components/ui/button";
-import { Pencil, Trash2 } from "lucide-react";
+import { api, formatApiErrorDetail } from "@/lib/api";
+import { Pencil, Trash2, Zap } from "lucide-react";
+import { toast } from "sonner";
 
 function Metric({ label, value, cls = "text-white", testid }) {
   return (
@@ -14,8 +15,29 @@ function Metric({ label, value, cls = "text-white", testid }) {
   );
 }
 
-export default function PositionDetail({ position, onEdit, onDelete }) {
+export default function PositionDetail({ position, onEdit, onDelete, onRefresh }) {
   const a = position.analysis;
+  const [syncing, setSyncing] = useState(false);
+
+  const syncPrice = async () => {
+    setSyncing(true);
+    try {
+      const { data } = await api.get(`/quote/${position.ticker}`);
+      await api.put(`/positions/${position.id}`, {
+        ticker: position.ticker, strategy: position.strategy, contracts: position.contracts,
+        strike: position.strike, expiry: position.expiry, premium: position.premium,
+        current_underlying: data.price, current_option_price: position.current_option_price ?? null,
+        cost_basis: position.cost_basis ?? null, notes: position.notes ?? "",
+      });
+      toast.success(`${data.symbol} synced: $${data.price} (${data.change_percent})`);
+      onRefresh && onRefresh();
+    } catch (err) {
+      toast.error(formatApiErrorDetail(err.response?.data?.detail) || "Live sync failed");
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   return (
     <div className="border border-zinc-800 rounded-md bg-[#121214] p-4 fade-up" data-testid="position-detail">
       <div className="flex items-start justify-between mb-4">
@@ -27,6 +49,10 @@ export default function PositionDetail({ position, onEdit, onDelete }) {
           <div className="text-sm text-zinc-500 mt-1">{strategyLabel(position.strategy)} · {position.contracts} contract{position.contracts > 1 ? "s" : ""}</div>
         </div>
         <div className="flex items-center gap-2">
+          <button data-testid="sync-price-btn" onClick={syncPrice} disabled={syncing}
+            className="flex items-center gap-1 text-[10px] font-mono uppercase tracking-wider text-emerald-400 hover:text-emerald-300 border border-emerald-500/30 rounded px-2 py-1 disabled:opacity-50 transition-colors">
+            <Zap className="h-3 w-3" /> {syncing ? "…" : "Sync"}
+          </button>
           <button data-testid="detail-edit-btn" onClick={onEdit} className="text-zinc-500 hover:text-white transition-colors"><Pencil className="h-4 w-4" /></button>
           <button data-testid="detail-delete-btn" onClick={onDelete} className="text-zinc-600 hover:text-red-400 transition-colors"><Trash2 className="h-4 w-4" /></button>
         </div>
