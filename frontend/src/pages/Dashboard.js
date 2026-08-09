@@ -83,6 +83,21 @@ export default function Dashboard() {
       </header>
 
       <main className="w-full max-w-[1600px] mx-auto px-4 md:px-6 lg:px-8 py-6">
+        {/* marketing header */}
+        <section className="mb-6" data-testid="marketing-header">
+          <h1 className="text-3xl sm:text-4xl lg:text-5xl tracking-tighter font-medium leading-[1.05]">
+            Sell options with a plan. <span className="text-emerald-400">Know when to buy back &amp; sell again.</span>
+          </h1>
+          <p className="text-sm md:text-base text-zinc-400 mt-3 max-w-2xl leading-relaxed">
+            Your covered-call &amp; cash-secured-put command center — track moneyness and P/L, get exact buy-back &amp; roll levels, real GEX, live-IV roll math, earnings warnings, and price alerts, so you harvest premium without getting run over.
+          </p>
+          <div className="flex flex-wrap gap-2 mt-4 font-mono text-[11px]">
+            {["Buy-back & roll signals", "Best CC/CSP finder", "Real GEX walls", "IV-aware roll sim", "Earnings guard", "Price alerts"].map((t) => (
+              <span key={t} className="px-2.5 py-1 rounded-full border border-zinc-800 bg-[#121214] text-zinc-400">{t}</span>
+            ))}
+          </div>
+        </section>
+
         {alerts.length > 0 && (
           <div className="mb-4 space-y-2" data-testid="alerts-banner">
             {alerts.map((a, i) => (
