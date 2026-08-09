@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { LineChart, Search, ArrowLeft, Loader2, ShieldCheck, TrendingUp, TrendingDown, CalendarClock } from "lucide-react";
+import { LineChart, Search, ArrowLeft, Loader2, ShieldCheck, TrendingUp, TrendingDown, CalendarClock, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 
 function BestCard({ title, icon: Icon, data, tone }) {
@@ -124,6 +124,13 @@ export default function Screener() {
               )}
             </div>
 
+            {data.earnings?.available && (
+              <div className="flex items-center gap-2 border border-red-500/40 bg-red-500/10 rounded-md p-3" data-testid="screener-earnings">
+                <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
+                <span className="text-sm text-zinc-200">Earnings {data.earnings.date} ({data.earnings.hour_txt}, in {data.earnings.days_until}d). Expirations on/after this date span the report — expect IV crush and a large move. Rows marked ⚠ below sell premium through earnings.</span>
+              </div>
+            )}
+
             {data.recommended_expiry && (
               <div className="flex items-start gap-2 border border-amber-500/30 bg-amber-500/5 rounded-md p-3">
                 <ShieldCheck className="h-4 w-4 text-amber-400 mt-0.5 shrink-0" />
@@ -165,7 +172,7 @@ function ExpiryTable({ title, rows, tone, best }) {
               const isBest = best && r.expiry === best.expiry && r.strike === best.strike;
               return (
                 <tr key={`${r.expiry}-${r.strike}`} className={`border-b border-zinc-900 ${isBest ? "bg-amber-500/5" : ""}`}>
-                  <td className="py-2 pr-3 text-zinc-300">{r.expiry}{isBest && <span className="ml-2 text-[9px] text-amber-400 border border-amber-500/40 rounded px-1">BEST</span>}</td>
+                  <td className="py-2 pr-3 text-zinc-300">{r.expiry}{isBest && <span className="ml-2 text-[9px] text-amber-400 border border-amber-500/40 rounded px-1">BEST</span>}{r.earnings_before_expiry && <span className="ml-2 text-[9px] text-red-400 border border-red-500/40 rounded px-1" title="Spans earnings">⚠ ER</span>}</td>
                   <td className="py-2 pr-3 text-right text-zinc-400">{r.dte}d</td>
                   <td className="py-2 pr-3 text-right text-white">${r.strike}</td>
                   <td className="py-2 pr-3 text-right text-zinc-300">{money(r.premium)}</td>

@@ -15,7 +15,7 @@ export default function RollCompare({ position }) {
   const [results, setResults] = useState(null);
 
   const setRow = (i, k, v) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
-  const addRow = () => rows.length < 6 && setRows([...rows, { strike: "", expiry: "" }]);
+  const addRow = () => rows.length < 8 && setRows([...rows, { strike: "", expiry: "" }]);
   const delRow = (i) => setRows(rows.filter((_, j) => j !== i));
 
   const compare = async () => {

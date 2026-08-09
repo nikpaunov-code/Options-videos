@@ -6,6 +6,7 @@ import TradeLevels from "@/components/TradeLevels";
 import RollSimulator from "@/components/RollSimulator";
 import RollCompare from "@/components/RollCompare";
 import FlowSignal from "@/components/FlowSignal";
+import EarningsFlag from "@/components/EarningsFlag";
 import { api, formatApiErrorDetail } from "@/lib/api";
 import { Pencil, Trash2, Zap } from "lucide-react";
 import { toast } from "sonner";
@@ -67,6 +68,8 @@ export default function PositionDetail({ position, onEdit, onDelete, onRefresh }
         <div className="font-mono text-sm font-semibold mb-1">{a.signal.label}</div>
         <div className="text-sm leading-relaxed opacity-90">{a.signal.reason}</div>
       </div>
+
+      <EarningsFlag position={position} />
 
       {/* metrics grid */}
       <div className="grid grid-cols-3 gap-2 mb-4">

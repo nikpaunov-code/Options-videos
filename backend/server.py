@@ -503,6 +503,54 @@ async def delete_alert_history(hid: str, user: dict = Depends(get_current_user))
         raise HTTPException(status_code=404, detail="History item not found")
     return {"ok": True}
 
+# ---------------- Earnings calendar ----------------
+async def _earnings_all():
+    now = datetime.now(timezone.utc)
+    c = await db.earnings_cache.find_one({"symbol": "__ALL__"})
+    if c and (now - datetime.fromisoformat(c["fetched_at"])) < timedelta(hours=12):
+        return c.get("results", [])
+    try:
+        data = _ow_get("/v1/earnings/current")
+    except HTTPException:
+        return c.get("results", []) if c else []
+    slim = [{"symbol": r.get("symbol"), "date": r.get("earningsDate"),
+             "days_until": r.get("daysUntil"), "hour": r.get("hour")}
+            for r in (data.get("results") or []) if r.get("symbol")]
+    await db.earnings_cache.update_one({"symbol": "__ALL__"},
+                                       {"$set": {"symbol": "__ALL__", "fetched_at": now.isoformat(), "results": slim}},
+                                       upsert=True)
+    return slim
+
+async def fetch_earnings(symbol: str):
+    symbol = symbol.upper()
+    for r in await _earnings_all():
+        if (r.get("symbol") or "").upper() == symbol:
+            return r
+    return None
+
+def _earnings_flag(e: dict | None, expiry: str | None):
+    if not e or not e.get("date"):
+        return {"available": False}
+    hour_txt = {"bmo": "before open", "amc": "after close"}.get(e.get("hour"), e.get("hour") or "")
+    spans = None
+    if expiry:
+        try:
+            spans = datetime.strptime(e["date"], "%Y-%m-%d").date() <= datetime.strptime(expiry, "%Y-%m-%d").date()
+        except Exception:
+            spans = None
+    return {"available": True, "date": e["date"], "days_until": e.get("days_until"),
+            "hour": e.get("hour"), "hour_txt": hour_txt, "spans_expiry": spans}
+
+@api_router.get("/earnings/{symbol}")
+async def get_earnings(symbol: str, expiry: str = None, user: dict = Depends(get_current_user)):
+    e = await fetch_earnings(symbol)
+    flag = _earnings_flag(e, expiry)
+    if not flag["available"]:
+        return {"available": False, "symbol": symbol.upper(),
+                "message": "No earnings scheduled in the next ~2 weeks."}
+    flag["symbol"] = symbol.upper()
+    return flag
+
 # ---------------- Options screener: best CC / CSP to sell ----------------
 def _mid_price(c):
     b, a = c.get("bid"), c.get("ask")
@@ -603,6 +651,14 @@ async def screener(symbol: str, max_delta: float = 0.30, min_oi: int = 100,
 
     for lst in (cc_by, csp_by):
         lst.sort(key=lambda x: -x["annualized_pct"])
+
+    # earnings flag per expiry (selling premium through earnings is risky)
+    earn = await fetch_earnings(symbol)
+    earn_date = earn.get("date") if earn else None
+    for lst in (cc_by, csp_by):
+        for r in lst:
+            r["earnings_before_expiry"] = bool(earn_date and earn_date <= r["expiry"])
+
     best_cc = cc_by[0] if cc_by else None
     best_csp = csp_by[0] if csp_by else None
 
@@ -614,6 +670,7 @@ async def screener(symbol: str, max_delta: float = 0.30, min_oi: int = 100,
 
     result = {"symbol": symbol, "spot": round(spot, 2), "as_of": now.isoformat(),
               "max_delta": max_delta, "min_oi": min_oi,
+              "earnings": _earnings_flag(earn, None),
               "covered_call": {"best": best_cc, "by_expiry": cc_by},
               "cash_secured_put": {"best": best_csp, "by_expiry": csp_by},
               "recommended_expiry": rec}
@@ -632,7 +689,9 @@ async def position_levels(pid: str, user: dict = Depends(get_current_user)):
     ctx["_dte"] = a["dte"]
     ctx["_mark"] = a["mark"]
     ctx["_iv"] = await fetch_iv(doc["ticker"], max(a["dte"], 1))
-    return compute_levels(prices, ctx)
+    lv = compute_levels(prices, ctx)
+    lv["earnings"] = _earnings_flag(await fetch_earnings(doc["ticker"]), doc["expiry"])
+    return lv
 
 class RollSimInput(BaseModel):
     new_strike: float
@@ -731,10 +790,7 @@ async def roll_compare(pid: str, body: RollCompareInput, user: dict = Depends(ge
     valid = [r for r in results if "error" not in r]
     best_credit_i = max(range(len(valid)), key=lambda i: valid[i]["net_roll_total"]) if valid else None
     # best breakeven: covered-call/csp lower breakeven = more protection; long higher = worse -> pick lowest for short
-    is_short = doc["strategy"] in SHORT_STRATEGIES
-    best_be = None
-    if valid:
-        best_be = (min if is_short else min)(valid, key=lambda r: r["new_breakeven"])
+    best_be = min(valid, key=lambda r: r["new_breakeven"]) if valid else None
     best_credit_strike = valid[best_credit_i]["new_strike"] if best_credit_i is not None else None
     best_credit_exp = valid[best_credit_i]["new_expiry"] if best_credit_i is not None else None
     for r in valid:

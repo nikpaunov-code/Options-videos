@@ -1,0 +1,31 @@
+{
+  "summary": "Iter-7 EARNINGS FLAG feature tested end-to-end. Backend: 10/10 pass in /app/backend/tests/test_earnings.py — auth 401 without Bearer, GET /earnings/AAPL returns {available:false, symbol, message} (no near-term earnings), GET /earnings/B returns {available:true, date:2026-08-10, days_until:3, hour:'bmo', hour_txt:'before open', symbol:'B'} shape validated, ?expiry=2099-01-01 -> spans_expiry:true, ?expiry=1990-01-01 -> spans_expiry:false, cache hit (2nd call <5s and identical body), screener AAPL now has top-level earnings.available=false and every by_expiry row has earnings_before_expiry=false, screener B has earnings block + rows with earnings_before_expiry correctly flipping to true when row.expiry >= 2026-08-10, positions/{aapl}/levels includes earnings.available=false, regression /positions /alerts/history /quote/AAPL still OK. Frontend (Playwright, admin login): PositionDetail AAPL — EarningsFlag card (data-testid=earnings-flag) renders below signal banner in the green ShieldCheck 'No earnings in the next ~2 weeks — clear to sell premium.' state. Finder AAPL — no screener-earnings banner, zero ⚠ ER markers. Finder B — red screener-earnings banner shows 'Earnings 2026-08-10 (before open, in 3d)...', 5 ⚠ ER markers appear on expiry-table rows spanning earnings (2026-08-21 BEST row and 2026-09-18 both flagged in CC table). All spec assertions met. Note: had to clear stale screener_cache doc for AAPL (from iter-6, before earnings field existed) — this is a one-time migration concern, not a functional bug.",
+  "backend_issues": { "critical": [], "minor": [] },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_earnings.py",
+    "/app/test_reports/pytest/iter7.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Screener cache in db.screener_cache is not versioned — pre-existing docs from iter-6 lacked the new 'earnings' key and continued to be served for 6h after the feature deployed. Future schema-changing features on cached endpoints should either bump a cache_version key or invalidate on deploy. Testing agent manually deleted AAPL cache to unblock the AAPL screener test.",
+    "_earnings_flag returns spans_expiry=None when no expiry param is given; screener passes None so top-level 'earnings' always has spans_expiry:None — fine, but frontend Screener.js banner only checks data.earnings?.available so it renders even without expiry context. Consistent, but worth documenting.",
+    "fetch_earnings/_earnings_all silently fall back to stale cache on OptionWhales HTTPException — good resilience, but no log/metric emitted; a warning log would help debug when the earnings feed goes cold.",
+    "GET /api/earnings/{symbol} does not enforce symbol format (any string passed through to .upper()) — harmless because it just returns available:false, but a Pydantic /^[A-Z]{1,6}$/ path validator would be cleaner.",
+    "Carry-over: server.py now 975 lines — approaching the 700-line split threshold; consider extracting earnings/screener/levels/flow into separate routers."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_earnings.py"
+  ],
+  "success_rate": { "backend": "100% (10/10)", "frontend": "100%" },
+  "test_credentials": "admin@optionsdesk.com / admin123 — used as-is. AAPL admin position NOT modified (strike 310, expiry 2026-09-19).",
+  "seed_data_creation": "None. Deleted stale db.screener_cache docs for symbol=AAPL to remove pre-feature cached payloads (3 docs). Harmless; screener will re-populate on next call.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "New endpoint GET /api/earnings/{sym}?expiry=YYYY-MM-DD (Bearer required, 12h shared cache under db.earnings_cache __ALL__ doc). Screener response now has top-level 'earnings' (_earnings_flag with spans_expiry=None) and each by_expiry row has boolean 'earnings_before_expiry'. Levels response has 'earnings' with spans_expiry vs the position's expiry. Frontend testids: earnings-flag, earnings-headline, screener-earnings. Known green-state ticker: AAPL. Known near-term earnings tickers (window is only ~14 days out via OW /v1/earnings/current): B, FERG, SBS on 2026-08-10 bmo. If screener returns stale payload lacking 'earnings' key, purge db.screener_cache for that symbol.",
+  "rca of the issue": "N/A — feature works as spec'd. Only test-time nuisance: screener cache from prior iteration lacked new 'earnings' field; cleared once. Recommendation is to add cache versioning on schema changes to cached endpoints."
+}
