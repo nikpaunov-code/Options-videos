@@ -56,6 +56,13 @@
 - **IV-aware pricing**: `fetch_iv` pulls OptionWhales term-structure ATM IV interpolated to the DTE (6h cache) and feeds Black-Scholes for greeks, even-money roll levels, and the simulator (`priced_with: IV|HV`). Falls back to historical vol.
 - Tested 100% (iteration_5, 13/13 new backend + frontend E2E).
 
+## Implemented (2026-08-09) — Screener/Finder, Compare Rolls, Flow Signals, Earnings Flag
+- **Options Finder** (`/finder`, `GET /api/screener/{symbol}`): best covered call & cash-secured put to sell (highest annualized yield within a max assignment-risk/delta band) + most favorable expiration, priced from the live OptionWhales chain (bid/ask, delta, OI). `Screener.js` page.
+- **Compare Rolls** (`POST /api/positions/{pid}/roll-compare`): side-by-side strike/expiry combos, flags best net credit and best breakeven. `RollCompare.js`.
+- **Flow Signals** (`GET /api/flow/{symbol}`): OptionWhales directional-flow intent (bias, confidence, intent label, key strikes) with a strategy-specific timing read. `FlowSignal.js`.
+- **Earnings Flag** (`GET /api/earnings/{symbol}`): forward ~2-week earnings calendar; warns (red) when an option's expiry spans the report; green "clear" when none. Wired into position detail (`EarningsFlag.js`), screener rows (⚠ ER) and the levels response.
+- Tested 100% (iterations 6 & 7: 19/19 + 10/10 backend, frontend E2E).
+
 ## Backlog / Remaining
 - P1: Add Alpha Vantage API key to enable live quotes + auto-refresh marks.
 - P1: Roll workflow — one-click "close & open new" that clones a position with new strike/expiry.
