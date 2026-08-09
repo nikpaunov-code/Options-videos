@@ -187,7 +187,7 @@ def compute_levels(prices, position):
     gex_note = None
     if gamma_flip:
         regime = "positive gamma (mean-reverting — good for selling premium)" if S > gamma_flip else "negative gamma (trendy/volatile — tighten risk)"
-        gex_note = f"Price is {'above' if S > gamma_flip else 'below'} the gamma flip (${gamma_flip}) → {regime}."
+        gex_note = f"Price is {'above' if S > gamma_flip else 'below'} the gamma flip (${round(gamma_flip, 2)}) → {regime}."
 
     return {
         "as_of": prices[-1]["date"],

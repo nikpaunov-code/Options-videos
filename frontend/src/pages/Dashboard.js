@@ -4,8 +4,9 @@ import { useAuth } from "@/context/AuthContext";
 import { money, strategyLabel, toneClasses, moneynessClasses } from "@/lib/format";
 import PositionDialog from "@/components/PositionDialog";
 import PositionDetail from "@/components/PositionDetail";
+import AlertsBar from "@/components/AlertsBar";
 import { Button } from "@/components/ui/button";
-import { LineChart, Plus, LogOut, TrendingUp, TrendingDown, Wallet, Activity, RefreshCw } from "lucide-react";
+import { LineChart, Plus, LogOut, TrendingUp, TrendingDown, Wallet, Activity, RefreshCw, BellRing, ArrowUpRight, ArrowDownRight } from "lucide-react";
 import { toast } from "sonner";
 
 export default function Dashboard() {
@@ -15,6 +16,8 @@ export default function Dashboard() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [selected, setSelected] = useState(null);
+  const [alerts, setAlerts] = useState([]);
+  const triggeredIds = new Set(alerts.map((a) => a.position_id));
 
   const load = async () => {
     try {
@@ -60,6 +63,7 @@ export default function Dashboard() {
             <button data-testid="refresh-btn" onClick={load} className="text-zinc-500 hover:text-white transition-colors">
               <RefreshCw className="h-4 w-4" />
             </button>
+            <AlertsBar onAlerts={setAlerts} />
             <span className="hidden sm:block font-mono text-xs text-zinc-500">{user?.email}</span>
             <Button data-testid="add-position-btn" size="sm" onClick={() => { setEditing(null); setDialogOpen(true); }}
               className="bg-blue-600 hover:bg-blue-500 h-8 active:scale-[0.98] transition-transform">
@@ -73,6 +77,18 @@ export default function Dashboard() {
       </header>
 
       <main className="w-full max-w-[1600px] mx-auto px-4 md:px-6 lg:px-8 py-6">
+        {alerts.length > 0 && (
+          <div className="mb-4 space-y-2" data-testid="alerts-banner">
+            {alerts.map((a, i) => (
+              <button key={i} data-testid={`alert-item-${a.ticker}`}
+                onClick={() => { const p = positions.find((x) => x.id === a.position_id); if (p) setSelected(p); }}
+                className={`w-full text-left flex items-center gap-3 rounded-md border p-3 alert-pulse ${a.type === "sell" ? "border-blue-500/50 bg-blue-500/10" : "border-emerald-500/50 bg-emerald-500/10"}`}>
+                {a.type === "sell" ? <ArrowUpRight className="h-4 w-4 text-blue-400 shrink-0" /> : <ArrowDownRight className="h-4 w-4 text-emerald-400 shrink-0" />}
+                <span className="font-mono text-sm text-zinc-200">{a.message}</span>
+              </button>
+            ))}
+          </div>
+        )}
         {/* summary bento */}
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
           <StatCard testid="stat-total-pl" icon={summary.total >= 0 ? TrendingUp : TrendingDown}
@@ -100,6 +116,7 @@ export default function Dashboard() {
               <div className="space-y-3">
                 {positions.map((p) => (
                   <PositionRow key={p.id} p={p} active={selected?.id === p.id}
+                    triggered={triggeredIds.has(p.id)}
                     onSelect={() => setSelected(p)}
                     onEdit={() => { setEditing(p); setDialogOpen(true); }}
                     onDelete={() => del(p.id)} />
@@ -140,16 +157,18 @@ function StatCard({ icon: Icon, label, value, valueClass, testid }) {
   );
 }
 
-function PositionRow({ p, onSelect, onEdit, onDelete, active }) {
+function PositionRow({ p, onSelect, onEdit, onDelete, active, triggered }) {
   const a = p.analysis;
   const pl = a.covered ? a.covered.total_pl_now : a.option_pl;
   return (
     <div data-testid={`position-row-${p.ticker}`} onClick={onSelect}
-      className={`border rounded-md bg-[#121214] p-4 cursor-pointer transition-colors ${active ? "border-blue-500/60" : "border-zinc-800 hover:border-zinc-700"}`}>
+      className={`border rounded-md bg-[#121214] p-4 cursor-pointer transition-colors ${triggered ? "border-amber-400/70 alert-pulse" : active ? "border-blue-500/60" : "border-zinc-800 hover:border-zinc-700"}`}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-mono text-lg font-semibold">{p.ticker}</span>
+            {triggered && <BellRing className="h-3.5 w-3.5 text-amber-400" />}
+            {p.alerts_enabled && !triggered && <BellRing className="h-3 w-3 text-zinc-600" />}
             <span className={`font-mono text-[10px] px-1.5 py-0.5 rounded border ${moneynessClasses[a.moneyness]}`}>{a.moneyness}</span>
             <span className="text-xs text-zinc-500">{strategyLabel(p.strategy)}</span>
           </div>

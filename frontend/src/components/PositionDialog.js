@@ -4,6 +4,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { STRATEGIES } from "@/lib/format";
 import { api, formatApiErrorDetail } from "@/lib/api";
 import { Zap } from "lucide-react";
@@ -13,6 +14,7 @@ const empty = {
   ticker: "", strategy: "covered_call", contracts: 1, strike: "", expiry: "",
   premium: "", current_underlying: "", current_option_price: "", cost_basis: "", notes: "",
   gex_call_wall: "", gex_put_wall: "", gex_flip: "",
+  alert_upper: "", alert_lower: "", alerts_enabled: false,
 };
 
 export default function PositionDialog({ open, onOpenChange, onSaved, editing }) {
@@ -30,6 +32,7 @@ export default function PositionDialog({ open, onOpenChange, onSaved, editing })
             current_option_price: editing.current_option_price ?? "",
             cost_basis: editing.cost_basis ?? "", notes: editing.notes ?? "",
             gex_call_wall: editing.gex_call_wall ?? "", gex_put_wall: editing.gex_put_wall ?? "", gex_flip: editing.gex_flip ?? "",
+            alert_upper: editing.alert_upper ?? "", alert_lower: editing.alert_lower ?? "", alerts_enabled: editing.alerts_enabled ?? false,
           }
         : empty);
     }
@@ -68,6 +71,9 @@ export default function PositionDialog({ open, onOpenChange, onSaved, editing })
         gex_call_wall: form.gex_call_wall === "" ? null : parseFloat(form.gex_call_wall),
         gex_put_wall: form.gex_put_wall === "" ? null : parseFloat(form.gex_put_wall),
         gex_flip: form.gex_flip === "" ? null : parseFloat(form.gex_flip),
+        alert_upper: form.alert_upper === "" ? null : parseFloat(form.alert_upper),
+        alert_lower: form.alert_lower === "" ? null : parseFloat(form.alert_lower),
+        alerts_enabled: !!form.alerts_enabled,
         notes: form.notes,
       };
       if (editing) await api.put(`/positions/${editing.id}`, payload);
@@ -159,6 +165,25 @@ export default function PositionDialog({ open, onOpenChange, onSaved, editing })
               <div>
                 <Label className="text-xs text-zinc-400">Gamma Flip ($)</Label>
                 <Input data-testid="gex-flip-input" type="number" step="0.01" value={form.gex_flip} onChange={set("gex_flip")} placeholder="zero-gamma" className={inputCls} />
+              </div>
+            </div>
+          </div>
+          <div className="col-span-2 border-t border-zinc-800 pt-3 mt-1">
+            <div className="flex items-center justify-between mb-2">
+              <div className="font-mono text-[10px] uppercase tracking-[0.1em] text-zinc-500">Price alerts</div>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-zinc-400">Enabled</span>
+                <Switch data-testid="alerts-enabled-switch" checked={form.alerts_enabled} onCheckedChange={(v) => setForm({ ...form, alerts_enabled: v })} />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label className="text-xs text-zinc-400">Upper — sell calls at ($)</Label>
+                <Input data-testid="alert-upper-input" type="number" step="0.01" value={form.alert_upper} onChange={set("alert_upper")} placeholder="resistance" className={inputCls} />
+              </div>
+              <div>
+                <Label className="text-xs text-zinc-400">Lower — buy back at ($)</Label>
+                <Input data-testid="alert-lower-input" type="number" step="0.01" value={form.alert_lower} onChange={set("alert_lower")} placeholder="support" className={inputCls} />
               </div>
             </div>
           </div>

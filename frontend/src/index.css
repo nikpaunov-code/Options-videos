@@ -36,6 +36,12 @@ html, body {
 }
 .fade-up { animation: fadeUp 0.35s ease-out both; }
 
+@keyframes alertPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.0); }
+  50% { box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.25); }
+}
+.alert-pulse { animation: alertPulse 1.4s ease-in-out infinite; }
+
 @keyframes gridpulse {
   0%,100% { opacity: 0.04; }
   50% { opacity: 0.08; }

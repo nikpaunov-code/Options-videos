@@ -1,0 +1,50 @@
+{
+  "summary": "OptionWhales data-layer + REAL GEX + Price Alerts feature tested end-to-end. Backend: 36/36 pytest cases pass (11 new + 25 pre-existing regressions). New tests cover /api/quote/{sym} live values, /api/positions/{pid}/gex real call/put/flip/max_pain from OW using derived session (last daily-candles date), persistence of gex fields onto position, blending into resistances/supports + sell-cap, alert_upper/alert_lower/alerts_enabled round-trip, /api/alerts/scan shape, sell-trigger (>= upper) + buyback-trigger (<= lower), skip when disabled, auth (401) + ownership (404). Frontend E2E via Playwright: login → AAPL row → Compute (sell $315.00, buyback $312.50) → Live GEX (Call Wall/Put Wall/Gamma Flip block populated) → Arm Alerts → alerts bell popover has autoscan-switch/scan-now-btn/mute-btn/interval select → Scan now runs. PositionDialog alerts-enabled-switch + alert-upper-input + alert-lower-input all present & saveable. Demo state restored (alerts cleared + disabled) per playbook note.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/positions/{pid}/levels", "issue": "Carry-over from iter-2 — sell_strike_suggestion can round back ~1 strike step ABOVE the call_wall because _round_strike rounds to NEAREST step. Fix: floor when capping."},
+      {"endpoint": "/api/positions/{pid}/gex", "issue": "fetch_gex uses last-daily-candle date as session; if the daily-candles cache is >6h stale, the session may lag one day vs. what an intraday quote would suggest. Non-blocking."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "PositionDialog", "issues": ["Radix DialogContent still missing aria-describedby / DialogDescription (accessibility warning carry-over from iter-2)."]},
+      {"screen": "PayoffChart (initial mount)", "issues": ["Recharts width(-1)/height(-1) warning still logged on first mount — chart renders correctly after resize."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_optionwhales.py",
+    "/app/backend/tests/test_levels.py",
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/all.xml",
+    "/app/test_reports/pytest/optionwhales.xml"
+  ],
+  "action_items": [
+    "Optional (carry-over): floor-to-strike-step when capping sell_strike at call_wall in analysis_levels.compute_levels.",
+    "Optional: add DialogDescription to PositionDialog for a11y.",
+    "Optional: server.py uses deprecated @app.on_event; migrate to FastAPI lifespan.",
+    "Optional: _ow_get() returns r.json() without checking HTTP status — a 4xx/5xx from OptionWhales with a JSON body could silently propagate as data. Consider r.raise_for_status() with a clean HTTPException wrapper.",
+    "Nice-to-have: /api/alerts/scan currently swallows fetch_quote errors silently; consider surfacing a per-ticker error entry so the UI can show 'quote unavailable' state."
+  ],
+  "critical_code_review_comments": [
+    "server.py fetch_gex derives session from last daily-candle date — smart workaround for OW 'latest' returning nulls, but this couples GEX freshness to the 6h daily cache. If the daily cache is stale on Monday morning, session=Friday's date is used. Acceptable but document.",
+    "_ow_get does not call r.raise_for_status(); a 401/429 with JSON body would be returned as if it were valid data. Add status check.",
+    "PositionInput.alerts_enabled default is False so missing key on update falls back cleanly — good.",
+    "TradeLevels.setAlerts() reconstructs the full PUT payload from the in-memory position object; if the user changed something else since load, those in-memory values are re-saved. Minor UX consideration.",
+    "AlertsBar useEffect depends on scan (useCallback) whose deps include muted — every mute toggle recreates scan and restarts the interval. Acceptable but noisy.",
+    "server.py still has deprecated @app.on_event('startup'/'shutdown'); migrate to lifespan."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_optionwhales.py"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "admin@optionsdesk.com / admin123 (works). OPTIONWHALES_API_KEY configured in backend/.env — /api/quote/AAPL and /api/positions/{pid}/gex return live values.",
+  "seed_data_creation": "Ephemeral deep-ITM / far-OTM AAPL positions in test_levels.py (cleaned up). Admin AAPL covered_call was armed with alerts during scan-trigger test then RESTORED to alert_upper=null, alert_lower=null, alerts_enabled=false at end of both pytest suite and Playwright run — demo is clean.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Testids reference: alerts-bell-btn, alerts-popover, autoscan-switch, scan-now-btn, mute-btn, alerts-count, alerts-banner, alert-item-{TICKER}, position-row-{TICKER}, fetch-gex-btn, set-alerts-btn, compute-levels-btn, alerts-enabled-switch, alert-upper-input, alert-lower-input, detail-edit-btn, auth-submit-btn, save-position-btn, trade-levels-panel, levels-content, sell-level, buyback-level. AAPL is the only cached ticker; all 3 caches (daily 6h, quote 10min, market_cache) share it. Admin AAPL is deep-ITM covered_call (strike 150, ~$313 spot). OW GEX 'latest' returns nulls — backend correctly falls back to last daily-candle date session which returns real values (call_wall/put_wall/flip/max_pain).",
+  "rca of the issue": "N/A — no critical bugs in this iteration. Only carry-over minors from iter-2 remain."
+}

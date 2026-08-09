@@ -102,6 +102,9 @@ class PositionInput(BaseModel):
     gex_call_wall: Optional[float] = None
     gex_put_wall: Optional[float] = None
     gex_flip: Optional[float] = None
+    alert_upper: Optional[float] = None
+    alert_lower: Optional[float] = None
+    alerts_enabled: Optional[bool] = False
     opened_at: Optional[str] = None
     notes: Optional[str] = ""
 
@@ -290,30 +293,24 @@ async def delete_position(pid: str, user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=404, detail="Position not found")
     return {"ok": True}
 
-# ---------------- Live quote (Alpha Vantage, optional) ----------------
-@api_router.get("/quote/{symbol}")
-async def get_quote(symbol: str, user: dict = Depends(get_current_user)):
-    key = os.environ.get("ALPHA_VANTAGE_KEY", "").strip()
-    if not key:
-        raise HTTPException(status_code=400, detail="Live data not configured. Add an Alpha Vantage API key to enable live quotes.")
-    try:
-        r = requests.get("https://www.alphavantage.co/query",
-                         params={"function": "GLOBAL_QUOTE", "symbol": symbol.upper(), "apikey": key}, timeout=15)
-        data = r.json().get("Global Quote", {})
-        price = data.get("05. price")
-        if not price:
-            raise HTTPException(status_code=400, detail="No quote available (rate limit or invalid symbol).")
-        return {"symbol": symbol.upper(), "price": float(price),
-                "change_percent": data.get("10. change percent", ""),
-                "last_trading_day": data.get("07. latest trading day", "")}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Quote error: {e}")
+# ---------------- OptionWhales data layer ----------------
+OW_BASE = "https://api.optionwhales.io"
 
-# ---------------- Technical levels ----------------
+def _ow_headers():
+    key = os.environ.get("OPTIONWHALES_API_KEY", "").strip()
+    if not key:
+        raise HTTPException(status_code=400, detail="Market data not configured (missing OptionWhales API key).")
+    return {"X-API-Key": key}
+
+def _ow_get(path: str, params: dict | None = None):
+    r = requests.get(f"{OW_BASE}{path}", headers=_ow_headers(), params=params or {}, timeout=25)
+    try:
+        return r.json()
+    except Exception:
+        raise HTTPException(status_code=502, detail="Bad response from market data provider.")
+
 async def fetch_daily(symbol: str):
-    """Fetch daily OHLCV (ascending) with 6h Mongo cache to respect the 25/day free limit."""
+    """Daily OHLC (ascending) from OptionWhales, cached 6h in Mongo."""
     symbol = symbol.upper()
     cached = await db.market_cache.find_one({"symbol": symbol})
     now = datetime.now(timezone.utc)
@@ -321,28 +318,105 @@ async def fetch_daily(symbol: str):
         age = now - datetime.fromisoformat(cached["fetched_at"])
         if age < timedelta(hours=6) and cached.get("prices"):
             return cached["prices"]
-    key = os.environ.get("ALPHA_VANTAGE_KEY", "").strip()
-    if not key:
-        raise HTTPException(status_code=400, detail="Live data not configured. Add an Alpha Vantage API key.")
-    r = requests.get("https://www.alphavantage.co/query",
-                     params={"function": "TIME_SERIES_DAILY", "symbol": symbol,
-                             "outputsize": "compact", "apikey": key}, timeout=20)
-    ts = r.json().get("Time Series (Daily)")
-    if not ts:
+    data = _ow_get(f"/v1/darkpool/daily-candles/{symbol}")
+    candles = data.get("candles") if isinstance(data, dict) else None
+    if not candles:
         if cached and cached.get("prices"):
             return cached["prices"]
-        raise HTTPException(status_code=400, detail="No daily data (rate limit or invalid symbol). Try again shortly.")
+        raise HTTPException(status_code=400, detail=f"No daily data for {symbol}.")
     prices = []
-    for d in sorted(ts.keys()):
-        row = ts[d]
-        prices.append({"date": d, "open": float(row["1. open"]), "high": float(row["2. high"]),
-                       "low": float(row["3. low"]), "close": float(row["4. close"]),
-                       "volume": float(row["5. volume"])})
+    for c in candles:
+        d = datetime.fromtimestamp(c["t"] / 1000, tz=timezone.utc).date().isoformat()
+        prices.append({"date": d, "open": float(c["o"]), "high": float(c["h"]),
+                       "low": float(c["l"]), "close": float(c["c"]), "volume": float(c.get("v", 0))})
+    prices.sort(key=lambda x: x["date"])
     await db.market_cache.update_one({"symbol": symbol},
                                      {"$set": {"symbol": symbol, "fetched_at": now.isoformat(), "prices": prices}},
                                      upsert=True)
     return prices
 
+async def fetch_quote(symbol: str, max_age_min: int = 10):
+    """Latest price from OptionWhales daily candle close, cached briefly for alert scans."""
+    symbol = symbol.upper()
+    cq = await db.quote_cache.find_one({"symbol": symbol})
+    now = datetime.now(timezone.utc)
+    if cq and (now - datetime.fromisoformat(cq["fetched_at"])) < timedelta(minutes=max_age_min):
+        return cq["quote"]
+    prices = await fetch_daily(symbol)
+    if not prices:
+        raise HTTPException(status_code=400, detail=f"No quote for {symbol}.")
+    last = prices[-1]; prev = prices[-2] if len(prices) > 1 else last
+    price = last["close"]
+    chg = ((price - prev["close"]) / prev["close"] * 100) if prev["close"] else 0
+    quote = {"symbol": symbol, "price": round(price, 2),
+             "change_percent": f"{chg:+.2f}%", "last_trading_day": last["date"]}
+    await db.quote_cache.update_one({"symbol": symbol},
+                                    {"$set": {"symbol": symbol, "fetched_at": now.isoformat(), "quote": quote}},
+                                    upsert=True)
+    return quote
+
+async def fetch_gex(symbol: str):
+    """Real GEX levels (call wall / put wall / gamma flip / max pain) for the latest session."""
+    symbol = symbol.upper()
+    prices = await fetch_daily(symbol)
+    session = prices[-1]["date"] if prices else "latest"
+    data = _ow_get(f"/v1/gex/{session}/{symbol}/levels")
+
+    def _lvl(v):
+        if isinstance(v, dict):
+            return v.get("strike")
+        return v
+    return {
+        "session": data.get("session", session),
+        "spot": data.get("spot"),
+        "call_wall": _lvl(data.get("call_wall")),
+        "put_wall": _lvl(data.get("put_wall")),
+        "gamma_flip": data.get("gamma_flip"),
+        "max_pain": data.get("max_pain"),
+    }
+
+@api_router.get("/quote/{symbol}")
+async def get_quote(symbol: str, user: dict = Depends(get_current_user)):
+    return await fetch_quote(symbol, max_age_min=1)
+
+@api_router.post("/positions/{pid}/gex")
+async def refresh_position_gex(pid: str, user: dict = Depends(get_current_user)):
+    doc = await db.positions.find_one({"_id": ObjectId(pid), "user_id": user["_id"]})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Position not found")
+    gex = await fetch_gex(doc["ticker"])
+    if gex["call_wall"] is None and gex["put_wall"] is None and gex["gamma_flip"] is None:
+        raise HTTPException(status_code=400, detail=f"No GEX levels available for {doc['ticker']} yet (market may be closed).")
+    await db.positions.update_one({"_id": ObjectId(pid)}, {"$set": {
+        "gex_call_wall": gex["call_wall"], "gex_put_wall": gex["put_wall"], "gex_flip": gex["gamma_flip"]}})
+    return gex
+
+# ---------------- Price alerts ----------------
+@api_router.get("/alerts/scan")
+async def scan_alerts(user: dict = Depends(get_current_user)):
+    docs = await db.positions.find({"user_id": user["_id"], "alerts_enabled": True}).to_list(500)
+    docs = [d for d in docs if d.get("alert_upper") is not None or d.get("alert_lower") is not None]
+    triggered, quotes = [], {}
+    for d in docs:
+        tkr = d["ticker"]
+        try:
+            if tkr not in quotes:
+                quotes[tkr] = (await fetch_quote(tkr, max_age_min=10))["price"]
+            price = quotes[tkr]
+        except HTTPException:
+            continue
+        up, lo = d.get("alert_upper"), d.get("alert_lower")
+        if up is not None and price >= up:
+            triggered.append({"position_id": str(d["_id"]), "ticker": tkr, "type": "sell",
+                              "price": price, "level": up,
+                              "message": f"{tkr} hit ${price} — reached your upper level (${up}). Sell / roll calls into this zone."})
+        if lo is not None and price <= lo:
+            triggered.append({"position_id": str(d["_id"]), "ticker": tkr, "type": "buyback",
+                              "price": price, "level": lo,
+                              "message": f"{tkr} dropped to ${price} — reached your buy-back level (${lo}). Close short calls cheap, then sell again."})
+    return {"checked_at": datetime.now(timezone.utc).isoformat(), "quotes": quotes, "triggered": triggered}
+
+# ---------------- Technical levels ----------------
 @api_router.get("/positions/{pid}/levels")
 async def position_levels(pid: str, user: dict = Depends(get_current_user)):
     doc = await db.positions.find_one({"_id": ObjectId(pid), "user_id": user["_id"]})

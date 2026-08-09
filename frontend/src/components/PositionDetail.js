@@ -94,7 +94,7 @@ export default function PositionDetail({ position, onEdit, onDelete, onRefresh }
         <PLChart pos={position} />
       </div>
 
-      <TradeLevels position={position} />
+      <TradeLevels position={position} onUpdated={onRefresh} />
 
       <AIInsights position={position} />
     </div>

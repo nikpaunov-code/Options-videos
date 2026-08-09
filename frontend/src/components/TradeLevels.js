@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { api, formatApiErrorDetail } from "@/lib/api";
 import { money } from "@/lib/format";
 import { Button } from "@/components/ui/button";
-import { Gauge, ArrowUpRight, ArrowDownRight, Loader2, Activity } from "lucide-react";
+import { Gauge, ArrowUpRight, ArrowDownRight, Loader2, Activity, Zap, BellRing } from "lucide-react";
 import { toast } from "sonner";
 
 const recTone = {
@@ -20,9 +20,11 @@ function Stat({ label, value, cls = "text-white" }) {
   );
 }
 
-export default function TradeLevels({ position }) {
+export default function TradeLevels({ position, onUpdated }) {
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState(null);
+  const [gexLoading, setGexLoading] = useState(false);
+  const [alertLoading, setAlertLoading] = useState(false);
 
   const compute = async () => {
     setLoading(true);
@@ -36,20 +38,69 @@ export default function TradeLevels({ position }) {
     }
   };
 
+  const fetchGex = async () => {
+    setGexLoading(true);
+    try {
+      const { data: g } = await api.post(`/positions/${position.id}/gex`);
+      toast.success(`Live GEX · Call wall $${g.call_wall} · Put wall $${g.put_wall} · Flip $${Math.round(g.gamma_flip)}`);
+      onUpdated && onUpdated();
+      await compute();
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Could not fetch live GEX");
+    } finally {
+      setGexLoading(false);
+    }
+  };
+
+  const setAlerts = async () => {
+    if (!data) return;
+    setAlertLoading(true);
+    try {
+      const sell = data.recommendations.find((r) => r.type === "sell")?.level;
+      await api.put(`/positions/${position.id}`, {
+        ticker: position.ticker, strategy: position.strategy, contracts: position.contracts,
+        strike: position.strike, expiry: position.expiry, premium: position.premium,
+        current_underlying: position.current_underlying, current_option_price: position.current_option_price ?? null,
+        cost_basis: position.cost_basis ?? null,
+        gex_call_wall: position.gex_call_wall ?? null, gex_put_wall: position.gex_put_wall ?? null, gex_flip: position.gex_flip ?? null,
+        alert_upper: sell ?? null, alert_lower: data.buyback_level ?? null, alerts_enabled: true,
+        notes: position.notes ?? "",
+      });
+      toast.success(`Alerts armed · sell ≥ $${sell} · buy back ≤ $${data.buyback_level}`);
+      onUpdated && onUpdated();
+    } catch (e) {
+      toast.error(formatApiErrorDetail(e.response?.data?.detail) || "Could not set alerts");
+    } finally {
+      setAlertLoading(false);
+    }
+  };
+
   const t = data?.technicals;
   const g = data?.greeks;
 
   return (
     <div className="border border-zinc-800 rounded-md bg-[#121214] p-4 mb-4" data-testid="trade-levels-panel">
-      <div className="flex items-center justify-between mb-3">
+      <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
         <div className="flex items-center gap-2">
           <Gauge className="h-4 w-4 text-amber-400" />
           <span className="font-mono text-xs uppercase tracking-[0.1em] text-amber-300">Trade Levels · TA + GEX</span>
         </div>
-        <Button data-testid="compute-levels-btn" size="sm" onClick={compute} disabled={loading}
-          className="h-7 bg-amber-500/90 hover:bg-amber-500 text-black text-xs font-medium active:scale-[0.98] transition-transform">
-          {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : data ? "Refresh" : "Compute"}
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button data-testid="fetch-gex-btn" size="sm" variant="outline" onClick={fetchGex} disabled={gexLoading}
+            className="h-7 border-purple-500/40 bg-purple-500/10 text-purple-200 hover:bg-purple-500/20 text-xs active:scale-[0.98] transition-transform">
+            {gexLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <><Zap className="h-3.5 w-3.5 mr-1" /> Live GEX</>}
+          </Button>
+          {data && (
+            <Button data-testid="set-alerts-btn" size="sm" variant="outline" onClick={setAlerts} disabled={alertLoading}
+              className="h-7 border-emerald-500/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20 text-xs active:scale-[0.98] transition-transform">
+              {alertLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <><BellRing className="h-3.5 w-3.5 mr-1" /> Arm Alerts</>}
+            </Button>
+          )}
+          <Button data-testid="compute-levels-btn" size="sm" onClick={compute} disabled={loading}
+            className="h-7 bg-amber-500/90 hover:bg-amber-500 text-black text-xs font-medium active:scale-[0.98] transition-transform">
+            {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : data ? "Refresh" : "Compute"}
+          </Button>
+        </div>
       </div>
 
       {!data && !loading && (
