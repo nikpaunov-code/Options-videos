@@ -75,6 +75,13 @@ def _round_strike(x):
     return round(round(x / step) * step, 2)
 
 
+def _floor_strike(x):
+    if x is None:
+        return None
+    step = 5 if x >= 50 else (2.5 if x >= 25 else 1)
+    return round(math.floor(x / step) * step, 2)
+
+
 def compute_levels(prices, position):
     """prices: list of {date, open, high, low, close, volume} ascending by date."""
     closes = [p["close"] for p in prices]
@@ -144,7 +151,7 @@ def compute_levels(prices, position):
     # Sell-call strike: at/above the resistance the stock is unlikely to breach + expected move
     sell_strike = _round_strike(max(nearest_res, S + em1))
     if call_wall and call_wall > S:
-        sell_strike = _round_strike(min(sell_strike, call_wall))  # dealers cap price at call wall
+        sell_strike = _floor_strike(min(sell_strike, call_wall))  # never suggest above the call wall
     # Buy-back trigger: strongest support below price (call decays as stock drops)
     buyback_level = nearest_sup
 

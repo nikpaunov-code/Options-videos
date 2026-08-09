@@ -32,8 +32,15 @@
 - Full analysis engine + signals + covered-call P/L.
 - Portfolio summary stats (Total P/L, Max Premium, Cost to Close All, Needs Action).
 - Dark terminal UI: login, dashboard list + detail panel, payoff chart, AI insights panel.
-- Alpha Vantage live-quote endpoint scaffolded (returns 400 until key added).
-- Tested: 16/16 backend pytest pass, frontend E2E 100%.
+- Alpha Vantage live quotes: Sync button (per position) + Live button (dialog). Key configured.
+- Tested: 25/25 backend pytest pass, frontend E2E 100%.
+
+## Implemented (2026-08-09) — Trade Levels engine
+- New `analysis_levels.py`: SMA 20/50/200, RSI, ATR, Bollinger, swing highs/lows, classic pivots, historical vol, 1σ expected move; Black-Scholes delta/gamma/probability-ITM for the position.
+- Recommendation engine outputs concrete sell-call zone (+ suggested strike) and buy-back trigger price from support/resistance clusters; RSI overbought/oversold nuances.
+- GEX: user-supplied Call Wall / Put Wall / Gamma Flip inputs blend into support/resistance and set a gamma-regime note (honest — free tier has no dealer OI/gamma; HISTORICAL_OPTIONS is premium-only).
+- `GET /api/positions/{pid}/levels` with 6h Mongo cache (respects 25/day free limit). AI insight now cites specific price levels.
+- Frontend `TradeLevels.js` panel; GEX fields in the position dialog. Tested 100% (iteration_2), call-wall strike-cap bug fixed.
 
 ## Backlog / Remaining
 - P1: Add Alpha Vantage API key to enable live quotes + auto-refresh marks.

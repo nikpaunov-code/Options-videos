@@ -27,7 +27,7 @@ export default function PLChart({ pos }) {
   const nowPL = (isShort ? (pos.premium - nowIntrinsic) : (nowIntrinsic - pos.premium)) * pos.contracts * 100;
 
   return (
-    <div className="h-48 w-full" data-testid="pl-chart">
+    <div className="h-48 w-full min-h-[192px]" data-testid="pl-chart">
       <ResponsiveContainer width="100%" height="100%">
         <LineChart data={data} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
           <XAxis dataKey="price" tick={{ fontSize: 10, fill: "#71717A", fontFamily: "JetBrains Mono" }}
