@@ -8,6 +8,7 @@ import { toast } from "sonner";
 const recTone = {
   sell: "border-blue-500/40 bg-blue-500/10 text-blue-300",
   buyback: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
+  roll: "border-amber-500/40 bg-amber-500/10 text-amber-300",
   warning: "border-amber-500/40 bg-amber-500/10 text-amber-300",
 };
 
@@ -127,6 +128,25 @@ export default function TradeLevels({ position, onUpdated }) {
               <div className="font-mono text-[11px] text-zinc-400 mt-1">support-driven trigger</div>
             </div>
           </div>
+
+          {/* even-money roll / re-sell */}
+          {data.roll && (data.roll.sell_again_level || data.roll.roll_strike) && (
+            <div className="border border-amber-500/40 bg-amber-500/5 rounded-md p-3" data-testid="roll-card">
+              <div className="font-mono text-[10px] uppercase tracking-wider text-amber-300 mb-2">Roll / Re-sell · even money</div>
+              <div className="grid sm:grid-cols-2 gap-2">
+                <div className="border border-zinc-800 rounded bg-[#09090B] p-2">
+                  <div className="font-mono text-[9px] uppercase tracking-wider text-zinc-500">Re-sell ${data.roll.same_strike} strike when stock ≈</div>
+                  <div className="font-mono text-xl font-medium text-amber-300 mt-0.5" data-testid="sell-again-level">{money(data.roll.sell_again_level)}</div>
+                  <div className="font-mono text-[10px] text-zinc-500 mt-0.5">for your original ${data.roll.original_premium} credit (offsets ${data.roll.buyback_cost} buy-back)</div>
+                </div>
+                <div className="border border-zinc-800 rounded bg-[#09090B] p-2">
+                  <div className="font-mono text-[9px] uppercase tracking-wider text-zinc-500">Roll to strike now · net-zero</div>
+                  <div className="font-mono text-xl font-medium text-amber-300 mt-0.5" data-testid="roll-strike">${data.roll.roll_strike ?? "—"}</div>
+                  <div className="font-mono text-[10px] text-zinc-500 mt-0.5">sells for ≈ your ${data.roll.buyback_cost} buy-back cost today</div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* technicals */}
           <div className="grid grid-cols-4 gap-2">

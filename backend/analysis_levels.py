@@ -68,6 +68,52 @@ def black_scholes(S, K, T, vol, is_call, r=0.045):
     return {"delta": round(delta, 3), "gamma": round(gamma, 5), "prob_itm": round(prob_itm * 100, 1)}
 
 
+def bs_price(S, K, T, vol, is_call, r=0.045):
+    """Black-Scholes option price per share."""
+    if T <= 0 or vol <= 0 or S <= 0 or K <= 0:
+        return max(0.0, (S - K) if is_call else (K - S))
+    d1 = (math.log(S / K) + (r + 0.5 * vol * vol) * T) / (vol * math.sqrt(T))
+    d2 = d1 - vol * math.sqrt(T)
+    disc = math.exp(-r * T)
+    if is_call:
+        return S * _norm_cdf(d1) - K * disc * _norm_cdf(d2)
+    return K * disc * _norm_cdf(-d2) - S * _norm_cdf(-d1)
+
+
+def _bisect(f, lo, hi, iters=60):
+    flo, fhi = f(lo), f(hi)
+    if flo == 0:
+        return lo
+    if fhi == 0:
+        return hi
+    if flo * fhi > 0:
+        return None  # target not bracketed
+    for _ in range(iters):
+        mid = (lo + hi) / 2
+        fm = f(mid)
+        if abs(fm) < 1e-4:
+            return mid
+        if flo * fm <= 0:
+            hi = mid
+        else:
+            lo, flo = mid, fm
+    return (lo + hi) / 2
+
+
+def solve_spot_for_premium(target, K, T, vol, is_call):
+    """Stock price at which the same strike option is worth `target` premium/share."""
+    if target is None or target <= 0:
+        return None
+    return _bisect(lambda S: bs_price(S, K, T, vol, is_call) - target, 0.01, K * 10)
+
+
+def solve_strike_for_premium(target, S, T, vol, is_call):
+    """Strike whose option (at current spot) is worth `target` premium/share."""
+    if target is None or target <= 0:
+        return None
+    return _bisect(lambda K: bs_price(S, K, T, vol, is_call) - target, 0.01, S * 10)
+
+
 def _round_strike(x):
     if x is None:
         return None
@@ -124,6 +170,26 @@ def compute_levels(prices, position):
     em_pct = round((em1 / S) * 100, 1) if S else 0
 
     greeks = black_scholes(S, K, T, vol, is_call)
+
+    # ---- Roll / re-sell "even money" suggestions (short options only) ----
+    roll = None
+    if is_short and T > 0:
+        premium = float(position["premium"])
+        mark = position.get("_mark")
+        if mark is None:
+            mark = bs_price(S, K, T, vol, is_call)
+        # 1) Stock level to re-sell the SAME strike for a premium == original credit (even money)
+        s_same = solve_spot_for_premium(premium, K, T, vol, is_call)
+        # 2) Strike to sell NOW whose premium == buy-back cost -> net-zero "roll up/down" (higher for calls, lower for puts)
+        k_even = solve_strike_for_premium(mark, S, T, vol, is_call)
+        roll = {
+            "buyback_cost": round(mark, 2),
+            "original_premium": round(premium, 2),
+            "same_strike": K,
+            "sell_again_level": round(s_same, 2) if s_same else None,
+            "roll_strike": _round_strike(k_even) if k_even else None,
+            "roll_strike_raw": round(k_even, 2) if k_even else None,
+        }
 
     # GEX (user-supplied) levels
     call_wall = position.get("gex_call_wall")
@@ -184,6 +250,27 @@ def compute_levels(prices, position):
                      "level": target,
                      "detail": f"Consider closing your long {'call' if is_call else 'put'} as price approaches ${target}."})
 
+    # roll / re-sell even-money recommendation
+    if roll:
+        if is_call:
+            if roll["sell_again_level"]:
+                recs.append({"type": "roll", "label": f"Re-sell the ${roll['same_strike']} call · even money",
+                             "level": roll["sell_again_level"],
+                             "detail": f"After buying the ${roll['same_strike']} call back for ${roll['buyback_cost']}, you can sell that SAME strike again for your original ${roll['original_premium']} credit once the stock eases to about ${roll['sell_again_level']} — a wash on the buy-back."})
+            if roll["roll_strike"]:
+                recs.append({"type": "roll", "label": f"Roll up to ${roll['roll_strike']} · net-zero now",
+                             "level": roll["roll_strike"],
+                             "detail": f"To roll up for even money right now, sell the ${roll['roll_strike']} call (worth ≈ your ${roll['buyback_cost']} buy-back cost at today's ${round(S,2)}). You raise the strike and pocket more upside at no net cost."})
+        else:
+            if roll["sell_again_level"]:
+                recs.append({"type": "roll", "label": f"Re-sell the ${roll['same_strike']} put · even money",
+                             "level": roll["sell_again_level"],
+                             "detail": f"After buying the ${roll['same_strike']} put back for ${roll['buyback_cost']}, you can sell that SAME strike again for your original ${roll['original_premium']} credit once the stock rises to about ${roll['sell_again_level']}."})
+            if roll["roll_strike"]:
+                recs.append({"type": "roll", "label": f"Roll down to ${roll['roll_strike']} · net-zero now",
+                             "level": roll["roll_strike"],
+                             "detail": f"To roll down for even money now, sell the ${roll['roll_strike']} put (worth ≈ your ${roll['buyback_cost']} buy-back cost at today's ${round(S,2)})."})
+
     gex_note = None
     if gamma_flip:
         regime = "positive gamma (mean-reverting — good for selling premium)" if S > gamma_flip else "negative gamma (trendy/volatile — tighten risk)"
@@ -205,6 +292,7 @@ def compute_levels(prices, position):
         "supports": supports[:4],
         "sell_strike_suggestion": sell_strike,
         "buyback_level": buyback_level,
+        "roll": roll,
         "gex": {"call_wall": call_wall, "put_wall": put_wall, "gamma_flip": gamma_flip, "note": gex_note},
         "recommendations": recs,
     }

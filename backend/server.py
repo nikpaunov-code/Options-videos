@@ -477,6 +477,7 @@ async def position_levels(pid: str, user: dict = Depends(get_current_user)):
     a = compute_analysis(dict(doc))
     ctx = dict(doc)
     ctx["_dte"] = a["dte"]
+    ctx["_mark"] = a["mark"]
     return compute_levels(prices, ctx)
 
 # ---------------- AI insights ----------------
@@ -491,9 +492,12 @@ async def position_insights(pid: str, user: dict = Depends(get_current_user)):
     levels_txt = ""
     try:
         prices = await fetch_daily(doc["ticker"])
-        ctx = dict(doc); ctx["_dte"] = a["dte"]
+        ctx = dict(doc); ctx["_dte"] = a["dte"]; ctx["_mark"] = a["mark"]
         lv = compute_levels(prices, ctx)
-        t = lv["technicals"]; g = lv["greeks"]
+        t = lv["technicals"]; g = lv["greeks"]; rl = lv.get("roll")
+        roll_line = ""
+        if rl:
+            roll_line = f"\n- Even-money roll: re-sell same ${rl['same_strike']} strike when stock ~${rl['sell_again_level']}; or roll to ${rl['roll_strike']} now for ~net-zero (buy-back cost ${rl['buyback_cost']})"
         levels_txt = f"""
 TECHNICAL LEVELS (as of {lv['as_of']})
 - Trend: {t['trend']}, RSI: {t['rsi']}, ATR: {t['atr']}, Hist vol: {t['hist_vol_pct']}%
@@ -502,7 +506,7 @@ TECHNICAL LEVELS (as of {lv['as_of']})
 - Resistance levels: {lv['resistances']}
 - Support levels: {lv['supports']}
 - Position greeks: delta {g['delta']}, gamma {g['gamma']}, probability ITM at expiry {g['prob_itm']}%
-- Engine suggests: sell/roll calls near strike ${lv['sell_strike_suggestion']}, buy back if price reaches ${lv['buyback_level']}
+- Engine suggests: sell/roll calls near strike ${lv['sell_strike_suggestion']}, buy back if price reaches ${lv['buyback_level']}{roll_line}
 - GEX: {lv['gex']['note'] or 'no user-supplied GEX levels'}"""
     except Exception:
         levels_txt = "\n(Technical levels unavailable - base advice on the position data only.)"
