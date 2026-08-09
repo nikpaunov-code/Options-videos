@@ -12,6 +12,7 @@ import { toast } from "sonner";
 const empty = {
   ticker: "", strategy: "covered_call", contracts: 1, strike: "", expiry: "",
   premium: "", current_underlying: "", current_option_price: "", cost_basis: "", notes: "",
+  gex_call_wall: "", gex_put_wall: "", gex_flip: "",
 };
 
 export default function PositionDialog({ open, onOpenChange, onSaved, editing }) {
@@ -28,6 +29,7 @@ export default function PositionDialog({ open, onOpenChange, onSaved, editing })
             current_underlying: editing.current_underlying,
             current_option_price: editing.current_option_price ?? "",
             cost_basis: editing.cost_basis ?? "", notes: editing.notes ?? "",
+            gex_call_wall: editing.gex_call_wall ?? "", gex_put_wall: editing.gex_put_wall ?? "", gex_flip: editing.gex_flip ?? "",
           }
         : empty);
     }
@@ -63,6 +65,9 @@ export default function PositionDialog({ open, onOpenChange, onSaved, editing })
         current_underlying: parseFloat(form.current_underlying),
         current_option_price: form.current_option_price === "" ? null : parseFloat(form.current_option_price),
         cost_basis: form.cost_basis === "" ? null : parseFloat(form.cost_basis),
+        gex_call_wall: form.gex_call_wall === "" ? null : parseFloat(form.gex_call_wall),
+        gex_put_wall: form.gex_put_wall === "" ? null : parseFloat(form.gex_put_wall),
+        gex_flip: form.gex_flip === "" ? null : parseFloat(form.gex_flip),
         notes: form.notes,
       };
       if (editing) await api.put(`/positions/${editing.id}`, payload);
@@ -140,6 +145,23 @@ export default function PositionDialog({ open, onOpenChange, onSaved, editing })
               <Input data-testid="cost-basis-input" type="number" step="0.01" value={form.cost_basis} onChange={set("cost_basis")} placeholder="optional" className={inputCls} />
             </div>
           )}
+          <div className="col-span-2 border-t border-zinc-800 pt-3 mt-1">
+            <div className="font-mono text-[10px] uppercase tracking-[0.1em] text-zinc-500 mb-2">GEX levels — optional (from your gamma source)</div>
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <Label className="text-xs text-zinc-400">Call Wall ($)</Label>
+                <Input data-testid="gex-call-wall-input" type="number" step="0.01" value={form.gex_call_wall} onChange={set("gex_call_wall")} placeholder="resistance" className={inputCls} />
+              </div>
+              <div>
+                <Label className="text-xs text-zinc-400">Put Wall ($)</Label>
+                <Input data-testid="gex-put-wall-input" type="number" step="0.01" value={form.gex_put_wall} onChange={set("gex_put_wall")} placeholder="support" className={inputCls} />
+              </div>
+              <div>
+                <Label className="text-xs text-zinc-400">Gamma Flip ($)</Label>
+                <Input data-testid="gex-flip-input" type="number" step="0.01" value={form.gex_flip} onChange={set("gex_flip")} placeholder="zero-gamma" className={inputCls} />
+              </div>
+            </div>
+          </div>
           <DialogFooter className="col-span-2 mt-2">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)} className="text-zinc-400 hover:text-white hover:bg-zinc-800">Cancel</Button>
             <Button data-testid="save-position-btn" type="submit" disabled={saving} className="bg-blue-600 hover:bg-blue-500 active:scale-[0.98] transition-transform">

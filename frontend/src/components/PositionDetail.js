@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { money, strategyLabel, toneClasses, moneynessClasses } from "@/lib/format";
 import PLChart from "@/components/PLChart";
 import AIInsights from "@/components/AIInsights";
+import TradeLevels from "@/components/TradeLevels";
 import { api, formatApiErrorDetail } from "@/lib/api";
 import { Pencil, Trash2, Zap } from "lucide-react";
 import { toast } from "sonner";
@@ -92,6 +93,8 @@ export default function PositionDetail({ position, onEdit, onDelete, onRefresh }
         <div className="font-mono text-[10px] uppercase tracking-[0.1em] text-zinc-500 mb-2">Payoff at Expiration</div>
         <PLChart pos={position} />
       </div>
+
+      <TradeLevels position={position} />
 
       <AIInsights position={position} />
     </div>

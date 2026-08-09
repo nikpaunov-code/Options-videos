@@ -1,0 +1,47 @@
+{
+  "summary": "Tested new /positions/{pid}/levels endpoint, GEX inputs persistence + blending, Black-Scholes greeks (deep-ITM ~delta 1 / prob_itm 100 and far-OTM ~delta 0 / prob_itm 0), Mongo 6h caching (2nd call same as_of), auth & ownership (401 without token, 404 for other user), recommendations shape (sell + buyback with levels), AI insight still returns >100 chars and references levels. Frontend E2E via Playwright: admin login → select AAPL covered_call → Compute → Trade Levels panel renders sell-level $315.18 / buyback-level $311.11 → Edit + fill gex-call-wall / gex-put-wall / gex-flip → recompute → GEX block visible with gamma-flip note. 25/25 backend pytest cases pass, full frontend flow works.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/positions/{pid}/levels", "issue": "sell_strike_suggestion can end up ~1 strike step ABOVE the user's Call Wall due to rounding order in analysis_levels.compute_levels: `_round_strike(min(sell_strike, call_wall))` rounds to the NEAREST step, which can round back up past the wall (e.g. call_wall=323.33 → suggestion=325). Consider rounding DOWN to the nearest step when capping."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Position detail · PayoffChart", "issues": ["Recharts logs 'The width(-1) and height(-1) of chart should be greater than 0' during initial mount — chart still renders correctly on resize but the warning is noisy."]},
+      {"screen": "PositionDialog", "issues": ["Radix DialogContent missing `aria-describedby` / Description — accessibility warning in console."]}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/backend/tests/test_levels.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "Optional: fix strike-rounding above Call Wall in analysis_levels.compute_levels (round DOWN when capping, or compute cap before rounding).",
+    "Optional: add DialogDescription to PositionDialog for a11y.",
+    "Optional: give PayoffChart container an explicit min-height to silence Recharts width/height warning."
+  ],
+  "critical_code_review_comments": [
+    "analysis_levels.compute_levels — the call_wall cap is applied AFTER _round_strike, so `_round_strike(min(sell, wall))` can round back above the wall by up to one strike step. Fix: apply cap first, then floor to strike step (or use round-down helper).",
+    "server.py still uses deprecated @app.on_event startup/shutdown (FastAPI lifespan preferred).",
+    "fetch_daily catches only invalid `Time Series (Daily)` response; a 429 rate-limit error with a body like {'Note': '...'} falls into the same branch and is returned as a generic 400 — consider surfacing 'rate limited' more clearly.",
+    "compute_levels references `position['_dte']`; contract with caller is implicit — consider making it an explicit parameter or Pydantic model.",
+    "TradeLevels.js accesses `data.recommendations.find(r => r.type === 'sell')?.level` — for `long_put` the engine only produces a single recommendation of type `sell` (target = nearest support), which is fine; but if compute_levels ever returns no sell rec (unexpected) the panel shows `—` silently.",
+    "PayoffChart container fires width/height=-1 warning on first mount; wrap in a container with explicit min-height.",
+    "compute_levels can produce empty supports/resistances only in extremely short histories — handled by nearest_res/sup fallback, good."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py",
+    "/app/backend/tests/test_levels.py"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "test_credentials": "admin@optionsdesk.com / admin123 (works). Alpha Vantage key is now configured in backend/.env, so /api/quote/AAPL now returns 200 (previous test relaxed to accept 200 or 400).",
+  "seed_data_creation": "test_levels.py creates & then deletes ephemeral deep-ITM and far-OTM AAPL positions for greeks verification. It also mutates the admin's existing AAPL covered_call with GEX inputs (gex_call_wall=S+10, gex_put_wall=S-10, gex_flip=S-2). All GEX values persisted; user may want to clear them for a clean demo.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Alpha Vantage free-tier limit is 25/day; test_levels.py hits only AAPL (all requests share the 6h Mongo cache in db.market_cache). If you rerun frequently, cache should keep you well under the limit. Testids: trade-levels-panel, compute-levels-btn, levels-content, sell-level, buyback-level, gex-call-wall-input, gex-put-wall-input, gex-flip-input, save-position-btn, detail-edit-btn, position-row-{TICKER}, auth-submit-btn (NOT login-submit-btn). Admin already has an AAPL covered_call at strike 150 (deep ITM, prob_itm ~100).",
+  "rca of the issue": "sell_strike above Call Wall: capping happens BEFORE rounding to a strike grid (_round_strike). Because _round_strike rounds to NEAREST step (5 for prices >= $50), any capped value slightly above a multiple-of-5 boundary rounds UP past the cap. Reproduce: create a covered_call with underlying=250, strike=260, expiry=+30d, then edit and set gex_call_wall to a non-round value like 323.33. Compute levels → sell_strike_suggestion = 325 (> call_wall). Mitigation: replace the second `_round_strike(min(sell_strike, call_wall))` with a floor-to-step helper (e.g. `math.floor(min(...) / step) * step`)."
+}

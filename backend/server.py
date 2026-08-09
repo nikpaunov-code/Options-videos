@@ -16,6 +16,7 @@ import logging
 import bcrypt
 import jwt
 import requests
+from analysis_levels import compute_levels
 
 # ---------------- DB ----------------
 mongo_url = os.environ['MONGO_URL']
@@ -98,6 +99,9 @@ class PositionInput(BaseModel):
     current_underlying: float
     current_option_price: Optional[float] = None
     cost_basis: Optional[float] = None  # underlying entry price (for covered call)
+    gex_call_wall: Optional[float] = None
+    gex_put_wall: Optional[float] = None
+    gex_flip: Optional[float] = None
     opened_at: Optional[str] = None
     notes: Optional[str] = ""
 
@@ -307,6 +311,49 @@ async def get_quote(symbol: str, user: dict = Depends(get_current_user)):
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Quote error: {e}")
 
+# ---------------- Technical levels ----------------
+async def fetch_daily(symbol: str):
+    """Fetch daily OHLCV (ascending) with 6h Mongo cache to respect the 25/day free limit."""
+    symbol = symbol.upper()
+    cached = await db.market_cache.find_one({"symbol": symbol})
+    now = datetime.now(timezone.utc)
+    if cached:
+        age = now - datetime.fromisoformat(cached["fetched_at"])
+        if age < timedelta(hours=6) and cached.get("prices"):
+            return cached["prices"]
+    key = os.environ.get("ALPHA_VANTAGE_KEY", "").strip()
+    if not key:
+        raise HTTPException(status_code=400, detail="Live data not configured. Add an Alpha Vantage API key.")
+    r = requests.get("https://www.alphavantage.co/query",
+                     params={"function": "TIME_SERIES_DAILY", "symbol": symbol,
+                             "outputsize": "compact", "apikey": key}, timeout=20)
+    ts = r.json().get("Time Series (Daily)")
+    if not ts:
+        if cached and cached.get("prices"):
+            return cached["prices"]
+        raise HTTPException(status_code=400, detail="No daily data (rate limit or invalid symbol). Try again shortly.")
+    prices = []
+    for d in sorted(ts.keys()):
+        row = ts[d]
+        prices.append({"date": d, "open": float(row["1. open"]), "high": float(row["2. high"]),
+                       "low": float(row["3. low"]), "close": float(row["4. close"]),
+                       "volume": float(row["5. volume"])})
+    await db.market_cache.update_one({"symbol": symbol},
+                                     {"$set": {"symbol": symbol, "fetched_at": now.isoformat(), "prices": prices}},
+                                     upsert=True)
+    return prices
+
+@api_router.get("/positions/{pid}/levels")
+async def position_levels(pid: str, user: dict = Depends(get_current_user)):
+    doc = await db.positions.find_one({"_id": ObjectId(pid), "user_id": user["_id"]})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Position not found")
+    prices = await fetch_daily(doc["ticker"])
+    a = compute_analysis(dict(doc))
+    ctx = dict(doc)
+    ctx["_dte"] = a["dte"]
+    return compute_levels(prices, ctx)
+
 # ---------------- AI insights ----------------
 @api_router.post("/positions/{pid}/insights")
 async def position_insights(pid: str, user: dict = Depends(get_current_user)):
@@ -315,7 +362,27 @@ async def position_insights(pid: str, user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=404, detail="Position not found")
     pos = serialize_position(doc)
     a = pos["analysis"]
-    prompt = f"""You are an experienced options strategist. Explain in plain English, in a concise, structured way, when and how the trader should manage this position — specifically whether to buy the option back and sell a new one, roll it, hold, or let it expire.
+    # attach technical levels for grounded, price-specific advice
+    levels_txt = ""
+    try:
+        prices = await fetch_daily(doc["ticker"])
+        ctx = dict(doc); ctx["_dte"] = a["dte"]
+        lv = compute_levels(prices, ctx)
+        t = lv["technicals"]; g = lv["greeks"]
+        levels_txt = f"""
+TECHNICAL LEVELS (as of {lv['as_of']})
+- Trend: {t['trend']}, RSI: {t['rsi']}, ATR: {t['atr']}, Hist vol: {t['hist_vol_pct']}%
+- SMA20/50/200: {t['sma20']}/{t['sma50']}/{t['sma200']}
+- Expected move to expiry (1 sigma): +/-{t['expected_move_1sigma']} ({t['expected_move_pct']}%)
+- Resistance levels: {lv['resistances']}
+- Support levels: {lv['supports']}
+- Position greeks: delta {g['delta']}, gamma {g['gamma']}, probability ITM at expiry {g['prob_itm']}%
+- Engine suggests: sell/roll calls near strike ${lv['sell_strike_suggestion']}, buy back if price reaches ${lv['buyback_level']}
+- GEX: {lv['gex']['note'] or 'no user-supplied GEX levels'}"""
+    except Exception:
+        levels_txt = "\n(Technical levels unavailable - base advice on the position data only.)"
+
+    prompt = f"""You are an experienced options strategist. Explain in plain English, in a concise, structured way, when and how the trader should manage this position - specifically the exact price levels to sell calls and to buy them back, and whether to roll, hold, or let it expire.
 
 POSITION
 - Ticker: {pos['ticker']}
@@ -330,12 +397,14 @@ POSITION
 - Current option P/L: {a['option_pl']}
 - % of max premium captured: {a['pct_captured']}
 - System signal: {a['signal']['label']} — {a['signal']['reason']}
+{levels_txt}
 
-Respond with 3 short sections using markdown headings:
+Respond with 4 short sections using markdown headings:
 ### Where this stands
+### Levels to watch
 ### What to do now
 ### The buy-back & sell-again plan
-Keep it under 220 words. Be specific about thresholds (e.g. capture 80%+ then roll). Do not give generic disclaimers."""
+In "Levels to watch" cite the specific resistance/support prices and the sell-strike & buy-back prices above. Keep it under 260 words. Be specific about thresholds (e.g. capture 80%+ then roll). Do not give generic disclaimers."""
     try:
         from emergentintegrations.llm.chat import LlmChat, UserMessage
         chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"],
