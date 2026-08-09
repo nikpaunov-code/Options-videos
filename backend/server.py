@@ -551,6 +551,94 @@ async def get_earnings(symbol: str, expiry: str = None, user: dict = Depends(get
     flag["symbol"] = symbol.upper()
     return flag
 
+def _yahoo_daily(symbol: str):
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+    r = requests.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}",
+                     headers={"User-Agent": ua}, params={"range": "2y", "interval": "1d"}, timeout=20)
+    res = (r.json().get("chart", {}).get("result") or [None])[0]
+    if not res:
+        return []
+    ts = res.get("timestamp") or []
+    closes = res.get("indicators", {}).get("quote", [{}])[0].get("close") or []
+    out = []
+    for t, c in zip(ts, closes):
+        if c:
+            out.append((datetime.fromtimestamp(t, tz=timezone.utc).date(), float(c)))
+    out.sort(key=lambda x: x[0])
+    return out
+
+def _nasdaq_earnings_dates(symbol: str):
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+    r = requests.get(f"https://api.nasdaq.com/api/company/{symbol}/earnings-surprise",
+                     headers={"User-Agent": ua, "Accept": "application/json"}, timeout=20)
+    rows = (r.json().get("data") or {}).get("earningsSurpriseTable", {}).get("rows") or []
+    events = []
+    for row in rows:
+        ds = row.get("dateReported")
+        if not ds:
+            continue
+        try:
+            d = datetime.strptime(ds, "%m/%d/%Y").date()
+        except Exception:
+            continue
+        surprise = row.get("percentageSurprise")
+        try:
+            surprise = float(surprise)
+        except Exception:
+            surprise = None
+        events.append({"date": d.isoformat(), "eps_surprise_pct": surprise})
+    return events
+
+async def fetch_earnings_history(symbol: str, max_events: int = 6):
+    symbol = symbol.upper()
+    now = datetime.now(timezone.utc)
+    c = await db.earnings_hist_cache.find_one({"symbol": symbol})
+    if c and (now - datetime.fromisoformat(c["fetched_at"])) < timedelta(hours=24):
+        return c["data"]
+    try:
+        dates = _nasdaq_earnings_dates(symbol)
+        prices = _yahoo_daily(symbol)
+    except Exception:
+        dates, prices = [], []
+    events = []
+    if dates and prices:
+        pdates = [p[0] for p in prices]
+        closes = [p[1] for p in prices]
+        for ev in dates:
+            ed = datetime.strptime(ev["date"], "%Y-%m-%d").date()
+            i = next((k for k, d in enumerate(pdates) if d >= ed), None)
+            if i is None or i == 0:
+                continue
+            cands = []
+            if i - 1 >= 0:
+                cands.append((closes[i] - closes[i - 1]) / closes[i - 1])
+            if i + 1 < len(closes):
+                cands.append((closes[i + 1] - closes[i]) / closes[i])
+            if not cands:
+                continue
+            move = max(cands, key=lambda x: abs(x))
+            events.append({"date": ev["date"], "move_pct": round(move * 100, 2),
+                           "abs_move_pct": round(abs(move) * 100, 2),
+                           "eps_surprise_pct": ev.get("eps_surprise_pct")})
+    events = events[:max_events]
+    abs_moves = [e["abs_move_pct"] for e in events]
+    data = {"symbol": symbol, "events": events,
+            "avg_abs_move_pct": round(sum(abs_moves) / len(abs_moves), 2) if abs_moves else None,
+            "max_abs_move_pct": max(abs_moves) if abs_moves else None,
+            "count": len(events)}
+    await db.earnings_hist_cache.update_one({"symbol": symbol},
+                                            {"$set": {"symbol": symbol, "fetched_at": now.isoformat(), "data": data}},
+                                            upsert=True)
+    return data
+
+@api_router.get("/earnings-history/{symbol}")
+async def get_earnings_history(symbol: str, user: dict = Depends(get_current_user)):
+    data = await fetch_earnings_history(symbol)
+    if not data["events"]:
+        return {"available": False, "symbol": symbol.upper(),
+                "message": "No historical earnings-move data available."}
+    return {"available": True, **data}
+
 # ---------------- Options screener: best CC / CSP to sell ----------------
 def _mid_price(c):
     b, a = c.get("bid"), c.get("ask")

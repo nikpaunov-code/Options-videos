@@ -30,7 +30,7 @@ export default function FlowSignal({ position }) {
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
           <Radar className="h-4 w-4 text-fuchsia-400" />
-          <span className="font-mono text-xs uppercase tracking-[0.1em] text-fuchsia-300">Directional Flow · OptionWhales</span>
+          <span className="font-mono text-xs uppercase tracking-[0.1em] text-fuchsia-300">Direction Flow</span>
         </div>
         {data?.available && (
           <span className={`font-mono text-[11px] px-2 py-0.5 rounded border ${style.cls}`} data-testid="flow-bias">{style.label} · {data.confidence_pct}%</span>
