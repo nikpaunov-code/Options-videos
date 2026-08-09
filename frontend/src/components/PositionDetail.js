@@ -8,6 +8,7 @@ import RollCompare from "@/components/RollCompare";
 import FlowSignal from "@/components/FlowSignal";
 import EarningsFlag from "@/components/EarningsFlag";
 import EarningsHistory from "@/components/EarningsHistory";
+import { ModelDisclaimer } from "@/components/Disclaimer";
 import { api, formatApiErrorDetail } from "@/lib/api";
 import { Pencil, Trash2, Zap } from "lucide-react";
 import { toast } from "sonner";
@@ -112,6 +113,8 @@ export default function PositionDetail({ position, onEdit, onDelete, onRefresh }
       <RollCompare position={position} />
 
       <AIInsights position={position} />
+
+      <ModelDisclaimer />
     </div>
   );
 }

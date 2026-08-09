@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { LineChart, Search, ArrowLeft, Loader2, ShieldCheck, TrendingUp, TrendingDown, CalendarClock, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
+import { ModelDisclaimer, StandardDisclaimer } from "@/components/Disclaimer";
 
 function BestCard({ title, icon: Icon, data, tone }) {
   if (!data) return (
@@ -145,9 +146,11 @@ export default function Screener() {
 
             <ExpiryTable title="Covered calls by expiry" rows={data.covered_call.by_expiry} tone="call" best={data.covered_call.best} />
             <ExpiryTable title="Cash-secured puts by expiry" rows={data.cash_secured_put.by_expiry} tone="put" best={data.cash_secured_put.best} />
+            <ModelDisclaimer />
           </div>
         )}
       </main>
+      <StandardDisclaimer />
     </div>
   );
 }

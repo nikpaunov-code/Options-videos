@@ -7,6 +7,7 @@ import PositionDialog from "@/components/PositionDialog";
 import PositionDetail from "@/components/PositionDetail";
 import AlertsBar from "@/components/AlertsBar";
 import AlertHistory from "@/components/AlertHistory";
+import { StandardDisclaimer } from "@/components/Disclaimer";
 import { Button } from "@/components/ui/button";
 import { LineChart, Plus, LogOut, TrendingUp, TrendingDown, Wallet, Activity, RefreshCw, BellRing, ArrowUpRight, ArrowDownRight, Search } from "lucide-react";
 import { toast } from "sonner";
@@ -162,6 +163,7 @@ export default function Dashboard() {
       </main>
 
       <PositionDialog open={dialogOpen} onOpenChange={setDialogOpen} editing={editing} onSaved={load} />
+      <StandardDisclaimer />
     </div>
   );
 }
