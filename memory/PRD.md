@@ -49,6 +49,13 @@
 - Frontend `AlertsBar` (bell, auto-scan interval, mute, scan-now) with **audible** Web-Audio chime + **visual** toast, pulsing banner, count badge, and highlighted position rows. "Arm Alerts" button sets alerts from computed sell/buy-back levels.
 - Hardened `_ow_get` against non-200s. Tested 100% (iteration_3, 36/36 backend).
 
+## Implemented (2026-08-09) — Even-money roll levels, Alert History, Roll Simulator, IV-aware pricing
+- **Even-money roll/re-sell** (analysis_levels): stock level to re-sell the same bought-back strike for the original credit, and the higher/lower strike sellable now for ≈ the buy-back cost (net-zero roll). Shown as a Roll card + in AI insight.
+- **Alert History**: `alert_history` collection; every scan trigger logged once per (position,type,level,day); `GET/DELETE /api/alerts/history[/{id}]` with live price-move tracking; `AlertHistory.js` dialog. Tested 100% (iteration_4).
+- **Roll Simulator**: `POST /api/positions/{pid}/roll-sim` {new_strike,new_expiry} → net credit/debit, new breakeven, max profit, lifetime net credit, DTE, IV badge; `RollSimulator.js`.
+- **IV-aware pricing**: `fetch_iv` pulls OptionWhales term-structure ATM IV interpolated to the DTE (6h cache) and feeds Black-Scholes for greeks, even-money roll levels, and the simulator (`priced_with: IV|HV`). Falls back to historical vol.
+- Tested 100% (iteration_5, 13/13 new backend + frontend E2E).
+
 ## Backlog / Remaining
 - P1: Add Alpha Vantage API key to enable live quotes + auto-refresh marks.
 - P1: Roll workflow — one-click "close & open new" that clones a position with new strike/expiry.
