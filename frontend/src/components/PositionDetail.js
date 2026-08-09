@@ -3,6 +3,7 @@ import { money, strategyLabel, toneClasses, moneynessClasses } from "@/lib/forma
 import PLChart from "@/components/PLChart";
 import AIInsights from "@/components/AIInsights";
 import TradeLevels from "@/components/TradeLevels";
+import RollSimulator from "@/components/RollSimulator";
 import { api, formatApiErrorDetail } from "@/lib/api";
 import { Pencil, Trash2, Zap } from "lucide-react";
 import { toast } from "sonner";
@@ -95,6 +96,8 @@ export default function PositionDetail({ position, onEdit, onDelete, onRefresh }
       </div>
 
       <TradeLevels position={position} onUpdated={onRefresh} />
+
+      <RollSimulator position={position} />
 
       <AIInsights position={position} />
     </div>

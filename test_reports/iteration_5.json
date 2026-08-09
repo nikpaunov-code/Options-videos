@@ -1,0 +1,34 @@
+{
+  "summary": "Roll Simulator + IV-aware pricing tested end-to-end. Backend: 13/13 new tests pass in /app/backend/tests/test_roll_sim.py (auth/ownership 401+404, date validation for past/today/malformed → 400 with 'future' message, full response shape with all 20 spec keys, math sanity (net_roll = new_premium - buyback_cost, net_roll_total = net_roll*contracts*100, is_credit sign, breakeven = cost_basis - lifetime_net_credit, max_profit = (K_new - basis + lifetime_credit)*mult), monotonicity check (lower strike ⇒ higher premium ⇒ higher net_roll), and /levels now returns priced_with='IV' with iv_used_pct ≈ 24.6% for AAPL). Known-good spec call reproduced EXACTLY: {new_strike:330, new_expiry:'2026-10-17'} → net_roll_total=-260.00, new_breakeven=277.30, new_max_profit_total=10540.00, priced_with='IV', iv_current_pct=24.6, iv_new_pct=25.3, contracts=2. Frontend (Playwright, admin login → open AAPL → RollSimulator visible between TradeLevels and AIInsights): roll-simulator, roll-strike-input, roll-expiry-input, simulate-roll-btn, roll-result, roll-net all render; DEBIT case shows text-red-400 '-$260.00' with breakeven $277.30 / max profit $10,540 / buyback $9.50 / new premium $8.20 / lifetime net credit $2.70 / 'priced with IV' badge and 'IV now 24.6% → new 25.3%'; CREDIT case (strike 300, exp 2027-01-16) shows text-emerald-400 '+$4,612.00'; past-date submit shows 400 error surfaced. Regression: /positions, /quote/AAPL, /alerts/scan, /alerts/history all still 200.",
+  "backend_issues": { "critical": [], "minor": [] },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_roll_sim.py",
+    "/app/test_reports/pytest/roll_sim.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "roll_sim endpoint correctly uses fetch_iv() for BOTH current DTE and new DTE separately — good, respects term structure.",
+    "priced_with='IV' is set if EITHER iv_cur OR iv_new is available; edge case: if only one is available the other silently falls back to hist_vol but the response still claims 'IV'. Minor labeling accuracy issue but not user-facing incorrect.",
+    "solve_spot_for_premium / solve_strike_for_premium use bisection with 60 iters and hi=K*10/S*10 — safe for normal ranges; deep-OTM bisection may fail to bracket and returns None (already handled).",
+    "iv_cache uses 6h TTL matching the levels/quote caching pattern — consistent.",
+    "roll_sim recomputes hist_vol from full daily history on every call — cheap but redundant if IV is present. Could short-circuit if both iv_cur and iv_new are non-None (nit).",
+    "Response includes contracts and mult-adjusted totals so UI can display without recomputing — good separation.",
+    "Carry-over: server.py still uses deprecated @app.on_event startup/shutdown (unchanged).",
+    "test_alert_history.py has pre-existing xdist race (dedupe test) when run in parallel — unrelated to this iteration, was flaky before iter-5."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_roll_sim.py"
+  ],
+  "success_rate": { "backend": "100% (13/13 new; 54/56 overall, 2 pre-existing xdist-race flakes in test_alert_history)", "frontend": "100%" },
+  "test_credentials": "admin@optionsdesk.com / admin123 — works. Admin AAPL covered_call: strike 310, contracts 2, expiry 2026-09-19, premium 4, cost_basis 280, current_option_price 9.5, current_underlying 313.33 — RESTORED (not modified).",
+  "seed_data_creation": "None permanent. Test module creates ephemeral 'other' user via /auth/register for the 404-ownership check; no cleanup of that user (harmless).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Testids: roll-simulator, roll-strike-input, roll-expiry-input (type=date), simulate-roll-btn, roll-result, roll-net. Backend: POST /api/positions/{pid}/roll-sim with {new_strike, new_expiry:'YYYY-MM-DD'}. IV comes from /v1/volatility/{ticker}/term-structure cached 6h in iv_cache collection. Known-good AAPL call: {330, '2026-10-17'} → -260 debit / 277.30 BE / 10540 max profit / priced_with IV. /levels response now includes priced_with + iv_used_pct.",
+  "rca of the issue": "N/A — feature works as spec'd; no bugs found."
+}

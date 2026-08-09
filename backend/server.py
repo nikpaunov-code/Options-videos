@@ -16,7 +16,7 @@ import logging
 import bcrypt
 import jwt
 import requests
-from analysis_levels import compute_levels
+from analysis_levels import compute_levels, bs_price, _hist_vol
 
 # ---------------- DB ----------------
 mongo_url = os.environ['MONGO_URL']
@@ -379,6 +379,42 @@ async def fetch_gex(symbol: str):
         "max_pain": data.get("max_pain"),
     }
 
+def _interp_iv(term, dte):
+    pts = sorted([(p["dte"], p["atm_iv"]) for p in term if p.get("atm_iv")], key=lambda x: x[0])
+    if not pts:
+        return None
+    if dte <= pts[0][0]:
+        return pts[0][1]
+    if dte >= pts[-1][0]:
+        return pts[-1][1]
+    for i in range(1, len(pts)):
+        if dte <= pts[i][0]:
+            (d0, v0), (d1, v1) = pts[i - 1], pts[i]
+            f = (dte - d0) / (d1 - d0) if d1 != d0 else 0
+            return v0 + f * (v1 - v0)
+    return pts[-1][1]
+
+async def fetch_iv(symbol: str, dte: int):
+    """ATM implied vol (decimal) interpolated at `dte` from OptionWhales term structure. None on failure."""
+    symbol = symbol.upper()
+    now = datetime.now(timezone.utc)
+    c = await db.iv_cache.find_one({"symbol": symbol})
+    term, atm = None, None
+    if c and (now - datetime.fromisoformat(c["fetched_at"])) < timedelta(hours=6):
+        term, atm = c.get("term", []), c.get("atm")
+    else:
+        try:
+            data = _ow_get(f"/v1/volatility/{symbol}/term-structure")
+            term = data.get("term_structure", []) or []
+            atm = data.get("atm_iv")
+            await db.iv_cache.update_one({"symbol": symbol},
+                                         {"$set": {"symbol": symbol, "fetched_at": now.isoformat(), "term": term, "atm": atm}},
+                                         upsert=True)
+        except HTTPException:
+            return None
+    iv = _interp_iv(term or [], dte)
+    return iv if iv else atm
+
 @api_router.get("/quote/{symbol}")
 async def get_quote(symbol: str, user: dict = Depends(get_current_user)):
     return await fetch_quote(symbol, max_age_min=1)
@@ -478,7 +514,84 @@ async def position_levels(pid: str, user: dict = Depends(get_current_user)):
     ctx = dict(doc)
     ctx["_dte"] = a["dte"]
     ctx["_mark"] = a["mark"]
+    ctx["_iv"] = await fetch_iv(doc["ticker"], max(a["dte"], 1))
     return compute_levels(prices, ctx)
+
+class RollSimInput(BaseModel):
+    new_strike: float
+    new_expiry: str
+
+@api_router.post("/positions/{pid}/roll-sim")
+async def roll_sim(pid: str, body: RollSimInput, user: dict = Depends(get_current_user)):
+    doc = await db.positions.find_one({"_id": ObjectId(pid), "user_id": user["_id"]})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Position not found")
+    a = compute_analysis(dict(doc))
+    S = float(doc["current_underlying"]); K = float(doc["strike"])
+    strategy = doc["strategy"]
+    is_call = strategy in CALL_STRATEGIES
+    is_short = strategy in SHORT_STRATEGIES
+    contracts = int(doc["contracts"]); mult = contracts * 100
+    premium = float(doc["premium"])
+    cur_dte = max(a["dte"], 0)
+    try:
+        new_dte = (datetime.strptime(body.new_expiry, "%Y-%m-%d").date() - date.today()).days
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid new expiry date (use YYYY-MM-DD).")
+    if new_dte <= 0:
+        raise HTTPException(status_code=400, detail="New expiry must be in the future.")
+
+    prices = await fetch_daily(doc["ticker"])
+    hv = _hist_vol([p["close"] for p in prices])
+    iv_cur = await fetch_iv(doc["ticker"], max(cur_dte, 1))
+    iv_new = await fetch_iv(doc["ticker"], new_dte)
+    vol_cur = iv_cur or hv
+    vol_new = iv_new or hv
+    priced_with = "IV" if (iv_cur or iv_new) else "HV"
+
+    # value of the current option (what you pay to buy back / receive to close)
+    cur_mark = doc.get("current_option_price")
+    if cur_mark is None:
+        cur_mark = bs_price(S, K, max(cur_dte, 0) / 365.0, vol_cur, is_call)
+    cur_mark = round(float(cur_mark), 2)
+    new_prem = round(bs_price(S, body.new_strike, new_dte / 365.0, vol_new, is_call), 2)
+
+    if is_short:
+        net_roll = round(new_prem - cur_mark, 2)  # >0 credit, <0 debit
+        total_net_credit = round(premium - cur_mark + new_prem, 2)  # lifetime credit after roll
+        if is_call:
+            basis = float(doc["cost_basis"]) if doc.get("cost_basis") is not None else S
+            new_breakeven = round(basis - total_net_credit, 2)
+            new_max_profit_total = round((body.new_strike - basis + total_net_credit) * mult, 2)
+            be_label = "Stock breakeven"
+            mp_label = "Max profit if assigned"
+        else:
+            new_breakeven = round(body.new_strike - total_net_credit, 2)
+            new_max_profit_total = round(total_net_credit * mult, 2)
+            be_label = "Assignment breakeven"
+            mp_label = "Max profit (keep premium)"
+    else:  # long: close current (receive mark), open new (pay new_prem)
+        net_roll = round(cur_mark - new_prem, 2)
+        total_net_credit = None
+        new_breakeven = round(body.new_strike + new_prem, 2) if is_call else round(body.new_strike - new_prem, 2)
+        new_max_profit_total = None
+        be_label = "New breakeven"
+        mp_label = None
+
+    return {
+        "current_strike": K, "current_dte": cur_dte, "buyback_cost": cur_mark,
+        "new_strike": body.new_strike, "new_expiry": body.new_expiry, "new_dte": new_dte,
+        "new_premium": new_prem,
+        "net_roll": net_roll, "net_roll_total": round(net_roll * mult, 2),
+        "is_credit": net_roll >= 0,
+        "total_net_credit": total_net_credit,
+        "new_breakeven": new_breakeven, "breakeven_label": be_label,
+        "new_max_profit_total": new_max_profit_total, "max_profit_label": mp_label,
+        "iv_current_pct": round(iv_cur * 100, 1) if iv_cur else None,
+        "iv_new_pct": round(iv_new * 100, 1) if iv_new else None,
+        "priced_with": priced_with,
+        "contracts": contracts,
+    }
 
 # ---------------- AI insights ----------------
 @api_router.post("/positions/{pid}/insights")
@@ -492,7 +605,7 @@ async def position_insights(pid: str, user: dict = Depends(get_current_user)):
     levels_txt = ""
     try:
         prices = await fetch_daily(doc["ticker"])
-        ctx = dict(doc); ctx["_dte"] = a["dte"]; ctx["_mark"] = a["mark"]
+        ctx = dict(doc); ctx["_dte"] = a["dte"]; ctx["_mark"] = a["mark"]; ctx["_iv"] = await fetch_iv(doc["ticker"], max(a["dte"], 1))
         lv = compute_levels(prices, ctx)
         t = lv["technicals"]; g = lv["greeks"]; rl = lv.get("roll")
         roll_line = ""

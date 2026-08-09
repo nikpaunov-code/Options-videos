@@ -143,6 +143,8 @@ def compute_levels(prices, position):
     rsi = _rsi(closes)
     atr = _atr(highs, lows, closes)
     vol = _hist_vol(closes)
+    iv = position.get("_iv")
+    pricing_vol = iv if iv else vol  # prefer live implied vol for option pricing
 
     # Bollinger (20,2)
     bb_up = bb_low = None
@@ -169,7 +171,7 @@ def compute_levels(prices, position):
     em1 = round(S * vol * math.sqrt(em_days / 252.0), 2)
     em_pct = round((em1 / S) * 100, 1) if S else 0
 
-    greeks = black_scholes(S, K, T, vol, is_call)
+    greeks = black_scholes(S, K, T, pricing_vol, is_call)
 
     # ---- Roll / re-sell "even money" suggestions (short options only) ----
     roll = None
@@ -177,11 +179,11 @@ def compute_levels(prices, position):
         premium = float(position["premium"])
         mark = position.get("_mark")
         if mark is None:
-            mark = bs_price(S, K, T, vol, is_call)
+            mark = bs_price(S, K, T, pricing_vol, is_call)
         # 1) Stock level to re-sell the SAME strike for a premium == original credit (even money)
-        s_same = solve_spot_for_premium(premium, K, T, vol, is_call)
-        # 2) Strike to sell NOW whose premium == buy-back cost -> net-zero "roll up/down" (higher for calls, lower for puts)
-        k_even = solve_strike_for_premium(mark, S, T, vol, is_call)
+        s_same = solve_spot_for_premium(premium, K, T, pricing_vol, is_call)
+        # 2) Strike to sell NOW whose premium == buy-back cost -> net-zero "roll up/down"
+        k_even = solve_strike_for_premium(mark, S, T, pricing_vol, is_call)
         roll = {
             "buyback_cost": round(mark, 2),
             "original_premium": round(premium, 2),
@@ -288,6 +290,8 @@ def compute_levels(prices, position):
         "pivots": {"P": round(P, 2), "R1": r1, "R2": r2, "S1": s1, "S2": s2},
         "swing": {"high": swing_high, "low": swing_low, "range_high": range_high, "range_low": range_low},
         "greeks": greeks,
+        "iv_used_pct": round(iv * 100, 1) if iv else None,
+        "priced_with": "IV" if iv else "HV",
         "resistances": resistances[:4],
         "supports": supports[:4],
         "sell_strike_suggestion": sell_strike,
