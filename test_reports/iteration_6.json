@@ -1,0 +1,32 @@
+{
+  "summary": "Iter-6 features (Screener/Roll-Compare/Flow) tested end-to-end. Backend: 19/19 pass in /app/backend/tests/test_screener_flow_compare.py — screener auth (401 no token), AAPL max_delta=0.30 shape+invariants (CC strikes>spot, CSP strikes<spot, every candidate assignment_prob_pct<=~30, all required keys present, recommended_expiry populated), max_delta=0.15 vs 0.40 (0.15 all <=~15 and lower yield than 0.40 as expected), invalid ticker ZZZZZZ→400 'No options data', 6h cache (identical body, 2nd call ~instant), roll-compare auth (401)/ownership (404 for foreign user)/empty→400/9 candidates→400/normal 3-good+1-past-date returns 4 rows with error field on the bad one, exactly 1 best_net_credit flag = max net_roll_total and exactly 1 best_breakeven = min breakeven, flow /flow/AAPL returns available=true (session 2026-08-07, NEUTRAL, 38.5% conf, 'Long vol / event', key_strikes present) with valid 'read' text that differs across covered_call/cash_secured_put/long_call strategies, regression /positions /quote/AAPL /alerts/scan(GET) /alerts/history /levels /roll-sim all 200. Frontend (Playwright, admin login): finder-link → /finder loads → screener-symbol-input 'AAPL' + max-delta-select Moderate + run-screener-btn → screener-results shows best-call+best-put+recommended-expiry+expiry-table-call+expiry-table-put with BEST tag on chosen row → back-to-dash-btn returns to dashboard. PositionDetail (AAPL): flow-signal card auto-loads (NEUTRAL · 38.5% badge, flow-bias + flow-read + short-term chip + key flow strikes 312.5/310/305/315/307.5). roll-compare: prefilled row 0 (310/2026-09-19), fill row 1 (315/2026-10-17), add-compare-row-btn → row 2 (320/2026-11-21), compare-rolls-btn → compare-results table shows all 3 rows with net roll +$672 / +$948 / +$1,458 and breakevens $272.64 / $271.26 / $268.71; BEST NET and BEST BE badges both correctly land on 320/2026-11-21 row (best net & lowest BE happen to coincide — spec allows one flag each, not that they differ).",
+  "backend_issues": { "critical": [], "minor": [] },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_screener_flow_compare.py",
+    "/app/test_reports/pytest/iter6.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py line 737 has dead ternary: `best_be = (min if is_short else min)(valid, key=...)`. Both branches use min. Not a functional bug for the tested short-call case, but the 'long' branch is unreachable/incorrect intent — should likely be max for long options where a higher breakeven ISN'T better; the spec here only defines 'lowest breakeven' for covered calls, so leaving it as min is fine but the redundant ternary should be simplified.",
+    "screener min_oi filter is applied both by the OptionWhales chain query param AND by _best_short_contract inner filter — small double-work, harmless.",
+    "screener recommended_expiry always keys off best_cc first, falling back to best_csp. For a position holder considering CSPs, they may prefer the CSP-optimal expiry. Not a bug per spec; minor UX consideration.",
+    "flow_cache stores None row when nothing found and returns cached-None for 6h — good; but if a new session lands between calls users won't see it for 6h. Acceptable per 'cached 6h' spec.",
+    "RollCompare frontend limits addRow at 6 (rows.length < 6) but backend allows up to 8. Consistent with UI-side conservatism, but the mismatch could confuse power users. Nit.",
+    "Carry-over: deprecated @app.on_event startup/shutdown still in server.py (from prior iterations)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_screener_flow_compare.py"
+  ],
+  "success_rate": { "backend": "100% (19/19)", "frontend": "100%" },
+  "test_credentials": "admin@optionsdesk.com / admin123 works. AAPL covered_call position present (strike 310, exp 2026-09-19, spot ~313.33) — NOT modified.",
+  "seed_data_creation": "Ephemeral test user trader_iter6@optionsdesk.com created for ownership 404 test (not cleaned up, harmless).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend endpoints: GET /api/screener/{sym}?max_delta=&min_oi= (6h cache in screener_cache, ~5-10s cold), POST /api/positions/{pid}/roll-compare {candidates:[{new_strike,new_expiry}]} (max 8, per-item errors do not fail whole request), GET /api/flow/{sym}?strategy= (6h cache in flow_cache, falls back through last 5 sessions). Testids: finder-link, screener-symbol-input, max-delta-select, run-screener-btn, screener-results, best-call, best-put, recommended-expiry, expiry-table-call, expiry-table-put, back-to-dash-btn, flow-signal, flow-bias, flow-content, flow-read, roll-compare, compare-strike-{i}, compare-expiry-{i}, add-compare-row-btn, compare-rolls-btn, compare-results. Known-good screener: AAPL max_delta=0.30 spot 313.33 recommended_expiry populated with BEST-tagged row. Known-good flow: AAPL session 2026-08-07 NEUTRAL 38.5% intent 'Long vol / event' key_strikes [312.5,310,305,315,307.5]. AAPL position untouched.",
+  "rca of the issue": "N/A — all three new features work as spec'd; only minor code-quality nits noted."
+}

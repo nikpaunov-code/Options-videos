@@ -16,7 +16,7 @@ import logging
 import bcrypt
 import jwt
 import requests
-from analysis_levels import compute_levels, bs_price, _hist_vol
+from analysis_levels import compute_levels, bs_price, _hist_vol, black_scholes
 
 # ---------------- DB ----------------
 mongo_url = os.environ['MONGO_URL']
@@ -503,6 +503,123 @@ async def delete_alert_history(hid: str, user: dict = Depends(get_current_user))
         raise HTTPException(status_code=404, detail="History item not found")
     return {"ok": True}
 
+# ---------------- Options screener: best CC / CSP to sell ----------------
+def _mid_price(c):
+    b, a = c.get("bid"), c.get("ask")
+    if b and a and a > 0:
+        return (b + a) / 2
+    return c.get("last_price")
+
+def _best_short_contract(contracts, spot, dte, kind, max_delta, min_oi):
+    best = None
+    for c in contracts:
+        if (c.get("open_interest") or 0) < min_oi:
+            continue
+        strike = c.get("strike")
+        if strike is None:
+            continue
+        if kind == "call" and not (strike > spot):
+            continue
+        if kind == "put" and not (strike < spot):
+            continue
+        prem = _mid_price(c)
+        if not prem or prem <= 0.02:
+            continue
+        delta = c.get("delta")
+        iv = c.get("implied_volatility")
+        if delta is None:
+            if iv and iv > 0:
+                delta = black_scholes(spot, strike, dte / 365.0, iv, kind == "call")["delta"]
+            else:
+                continue
+        adelta = abs(delta)
+        if adelta > max_delta or adelta < 0.03:
+            continue
+        yld = prem / spot if kind == "call" else prem / strike
+        ann = yld * 365.0 / max(dte, 1)
+        score = ann * (1 - adelta)
+        row = {"expiry": c["expiration"], "dte": dte, "strike": strike, "type": kind,
+               "premium": round(prem, 2), "delta": round(delta, 3),
+               "assignment_prob_pct": round(adelta * 100, 1),
+               "yield_pct": round(yld * 100, 2), "annualized_pct": round(ann * 100, 1),
+               "oi": c.get("open_interest"), "bid": c.get("bid"), "ask": c.get("ask"),
+               "occ": c.get("occ"), "iv_pct": round(iv * 100, 1) if iv else None,
+               "collateral": round(spot if kind == "call" else strike, 2), "score": score}
+        if best is None or score > best["score"]:
+            best = row
+    return best
+
+@api_router.get("/screener/{symbol}")
+async def screener(symbol: str, max_delta: float = 0.30, min_oi: int = 100,
+                   user: dict = Depends(get_current_user)):
+    symbol = symbol.upper().strip()
+    now = datetime.now(timezone.utc)
+    ck = {"symbol": symbol, "max_delta": max_delta, "min_oi": min_oi}
+    cached = await db.screener_cache.find_one(ck)
+    if cached and (now - datetime.fromisoformat(cached["fetched_at"])) < timedelta(hours=6):
+        return cached["result"]
+
+    exp_data = _ow_get(f"/v1/contracts/expiries/{symbol}")
+    spot = exp_data.get("spot")
+    exps = exp_data.get("expiries", []) or []
+    if not spot or not exps:
+        raise HTTPException(status_code=400, detail=f"No options data for {symbol}.")
+    today = date.today()
+    cand = []
+    for e in exps:
+        try:
+            dte = (datetime.strptime(e["expiration"], "%Y-%m-%d").date() - today).days
+        except Exception:
+            continue
+        if 7 <= dte <= 60:
+            cand.append((e["expiration"], dte, e.get("total_oi", 0)))
+    chosen = []
+    for lo, hi in [(7, 14), (15, 25), (26, 38), (39, 52), (53, 60)]:
+        bucket = [c for c in cand if lo <= c[1] <= hi]
+        if bucket:
+            bucket.sort(key=lambda x: -x[2])
+            chosen.append(bucket[0])
+    if not chosen and cand:
+        cand.sort(key=lambda x: x[1])
+        chosen = cand[:3]
+
+    cc_by, csp_by = [], []
+    for exp, dte, _oi in chosen:
+        try:
+            data = _ow_get(f"/v1/contracts/chain/{symbol}", {"expiry": exp, "min_oi": min_oi})
+        except HTTPException:
+            continue
+        if data.get("spot"):
+            spot = data["spot"]
+        contracts = data.get("contracts", []) or []
+        calls = [c for c in contracts if c.get("type") == "call"]
+        puts = [c for c in contracts if c.get("type") == "put"]
+        bc = _best_short_contract(calls, spot, dte, "call", max_delta, min_oi)
+        bp = _best_short_contract(puts, spot, dte, "put", max_delta, min_oi)
+        if bc:
+            cc_by.append(bc)
+        if bp:
+            csp_by.append(bp)
+
+    for lst in (cc_by, csp_by):
+        lst.sort(key=lambda x: -x["annualized_pct"])
+    best_cc = cc_by[0] if cc_by else None
+    best_csp = csp_by[0] if csp_by else None
+
+    rec = None
+    pick = best_cc or best_csp
+    if pick:
+        rec = {"date": pick["expiry"], "dte": pick["dte"],
+               "reason": f"{pick['dte']}-day expiry offers the best risk-adjusted premium — {pick['annualized_pct']}% annualized at only ~{pick['assignment_prob_pct']}% chance of finishing in the money (assignment)."}
+
+    result = {"symbol": symbol, "spot": round(spot, 2), "as_of": now.isoformat(),
+              "max_delta": max_delta, "min_oi": min_oi,
+              "covered_call": {"best": best_cc, "by_expiry": cc_by},
+              "cash_secured_put": {"best": best_csp, "by_expiry": csp_by},
+              "recommended_expiry": rec}
+    await db.screener_cache.update_one(ck, {"$set": {**ck, "fetched_at": now.isoformat(), "result": result}}, upsert=True)
+    return result
+
 # ---------------- Technical levels ----------------
 @api_router.get("/positions/{pid}/levels")
 async def position_levels(pid: str, user: dict = Depends(get_current_user)):
@@ -521,66 +638,59 @@ class RollSimInput(BaseModel):
     new_strike: float
     new_expiry: str
 
-@api_router.post("/positions/{pid}/roll-sim")
-async def roll_sim(pid: str, body: RollSimInput, user: dict = Depends(get_current_user)):
-    doc = await db.positions.find_one({"_id": ObjectId(pid), "user_id": user["_id"]})
-    if not doc:
-        raise HTTPException(status_code=404, detail="Position not found")
-    a = compute_analysis(dict(doc))
+class RollCompareInput(BaseModel):
+    candidates: List[RollSimInput]
+
+async def _roll_math(doc: dict, new_strike: float, new_expiry: str, hv: float):
     S = float(doc["current_underlying"]); K = float(doc["strike"])
     strategy = doc["strategy"]
     is_call = strategy in CALL_STRATEGIES
     is_short = strategy in SHORT_STRATEGIES
     contracts = int(doc["contracts"]); mult = contracts * 100
     premium = float(doc["premium"])
+    a = compute_analysis(dict(doc))
     cur_dte = max(a["dte"], 0)
     try:
-        new_dte = (datetime.strptime(body.new_expiry, "%Y-%m-%d").date() - date.today()).days
+        new_dte = (datetime.strptime(new_expiry, "%Y-%m-%d").date() - date.today()).days
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid new expiry date (use YYYY-MM-DD).")
     if new_dte <= 0:
         raise HTTPException(status_code=400, detail="New expiry must be in the future.")
 
-    prices = await fetch_daily(doc["ticker"])
-    hv = _hist_vol([p["close"] for p in prices])
     iv_cur = await fetch_iv(doc["ticker"], max(cur_dte, 1))
     iv_new = await fetch_iv(doc["ticker"], new_dte)
     vol_cur = iv_cur or hv
     vol_new = iv_new or hv
-    priced_with = "IV" if (iv_cur or iv_new) else "HV"
+    priced_with = "IV" if (iv_cur and iv_new) else "HV"
 
-    # value of the current option (what you pay to buy back / receive to close)
     cur_mark = doc.get("current_option_price")
     if cur_mark is None:
         cur_mark = bs_price(S, K, max(cur_dte, 0) / 365.0, vol_cur, is_call)
     cur_mark = round(float(cur_mark), 2)
-    new_prem = round(bs_price(S, body.new_strike, new_dte / 365.0, vol_new, is_call), 2)
+    new_prem = round(bs_price(S, new_strike, new_dte / 365.0, vol_new, is_call), 2)
 
     if is_short:
-        net_roll = round(new_prem - cur_mark, 2)  # >0 credit, <0 debit
-        total_net_credit = round(premium - cur_mark + new_prem, 2)  # lifetime credit after roll
+        net_roll = round(new_prem - cur_mark, 2)
+        total_net_credit = round(premium - cur_mark + new_prem, 2)
         if is_call:
             basis = float(doc["cost_basis"]) if doc.get("cost_basis") is not None else S
             new_breakeven = round(basis - total_net_credit, 2)
-            new_max_profit_total = round((body.new_strike - basis + total_net_credit) * mult, 2)
-            be_label = "Stock breakeven"
-            mp_label = "Max profit if assigned"
+            new_max_profit_total = round((new_strike - basis + total_net_credit) * mult, 2)
+            be_label = "Stock breakeven"; mp_label = "Max profit if assigned"
         else:
-            new_breakeven = round(body.new_strike - total_net_credit, 2)
+            new_breakeven = round(new_strike - total_net_credit, 2)
             new_max_profit_total = round(total_net_credit * mult, 2)
-            be_label = "Assignment breakeven"
-            mp_label = "Max profit (keep premium)"
-    else:  # long: close current (receive mark), open new (pay new_prem)
+            be_label = "Assignment breakeven"; mp_label = "Max profit (keep premium)"
+    else:
         net_roll = round(cur_mark - new_prem, 2)
         total_net_credit = None
-        new_breakeven = round(body.new_strike + new_prem, 2) if is_call else round(body.new_strike - new_prem, 2)
+        new_breakeven = round(new_strike + new_prem, 2) if is_call else round(new_strike - new_prem, 2)
         new_max_profit_total = None
-        be_label = "New breakeven"
-        mp_label = None
+        be_label = "New breakeven"; mp_label = None
 
     return {
         "current_strike": K, "current_dte": cur_dte, "buyback_cost": cur_mark,
-        "new_strike": body.new_strike, "new_expiry": body.new_expiry, "new_dte": new_dte,
+        "new_strike": new_strike, "new_expiry": new_expiry, "new_dte": new_dte,
         "new_premium": new_prem,
         "net_roll": net_roll, "net_roll_total": round(net_roll * mult, 2),
         "is_credit": net_roll >= 0,
@@ -589,8 +699,125 @@ async def roll_sim(pid: str, body: RollSimInput, user: dict = Depends(get_curren
         "new_max_profit_total": new_max_profit_total, "max_profit_label": mp_label,
         "iv_current_pct": round(iv_cur * 100, 1) if iv_cur else None,
         "iv_new_pct": round(iv_new * 100, 1) if iv_new else None,
-        "priced_with": priced_with,
-        "contracts": contracts,
+        "priced_with": priced_with, "contracts": contracts,
+    }
+
+@api_router.post("/positions/{pid}/roll-sim")
+async def roll_sim(pid: str, body: RollSimInput, user: dict = Depends(get_current_user)):
+    doc = await db.positions.find_one({"_id": ObjectId(pid), "user_id": user["_id"]})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Position not found")
+    prices = await fetch_daily(doc["ticker"])
+    hv = _hist_vol([p["close"] for p in prices])
+    return await _roll_math(doc, body.new_strike, body.new_expiry, hv)
+
+@api_router.post("/positions/{pid}/roll-compare")
+async def roll_compare(pid: str, body: RollCompareInput, user: dict = Depends(get_current_user)):
+    doc = await db.positions.find_one({"_id": ObjectId(pid), "user_id": user["_id"]})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Position not found")
+    if not body.candidates:
+        raise HTTPException(status_code=400, detail="Provide at least one candidate.")
+    if len(body.candidates) > 8:
+        raise HTTPException(status_code=400, detail="Max 8 candidates per comparison.")
+    prices = await fetch_daily(doc["ticker"])
+    hv = _hist_vol([p["close"] for p in prices])
+    results = []
+    for c in body.candidates:
+        try:
+            results.append(await _roll_math(doc, c.new_strike, c.new_expiry, hv))
+        except HTTPException as e:
+            results.append({"new_strike": c.new_strike, "new_expiry": c.new_expiry, "error": e.detail})
+    valid = [r for r in results if "error" not in r]
+    best_credit_i = max(range(len(valid)), key=lambda i: valid[i]["net_roll_total"]) if valid else None
+    # best breakeven: covered-call/csp lower breakeven = more protection; long higher = worse -> pick lowest for short
+    is_short = doc["strategy"] in SHORT_STRATEGIES
+    best_be = None
+    if valid:
+        best_be = (min if is_short else min)(valid, key=lambda r: r["new_breakeven"])
+    best_credit_strike = valid[best_credit_i]["new_strike"] if best_credit_i is not None else None
+    best_credit_exp = valid[best_credit_i]["new_expiry"] if best_credit_i is not None else None
+    for r in valid:
+        r["best_net_credit"] = (r["new_strike"] == best_credit_strike and r["new_expiry"] == best_credit_exp)
+        r["best_breakeven"] = (best_be is not None and r["new_strike"] == best_be["new_strike"] and r["new_expiry"] == best_be["new_expiry"])
+    return {"results": results}
+
+# ---------------- Directional flow (OptionWhales) ----------------
+def _flow_read(row: dict, strategy: str) -> str:
+    bias = (row.get("direction_bias") or "neutral").lower()
+    conf = row.get("intent_confidence") or 0
+    short_call = strategy == "covered_call"
+    csp = strategy == "cash_secured_put"
+    if short_call:
+        if bias == "bullish":
+            return "Bullish flow — upward pressure raises the odds your calls go ITM. Avoid selling calls too close; be ready to roll up. If price spikes into your strike, buy back and re-sell higher."
+        if bias == "bearish":
+            return "Bearish flow — favorable for short calls. Theta works in your favor; hold or sell calls into strength. Good backdrop to let the current call decay before re-selling."
+        return "Neutral flow — range-bound. Ideal for premium selling: let time decay work and re-sell around the same strikes."
+    if csp:
+        if bias == "bearish":
+            return "Bearish flow — downside pressure raises assignment odds on your puts. Consider rolling down/out; buy back if price breaks support."
+        if bias == "bullish":
+            return "Bullish flow — favorable for short puts. Let them decay; re-sell on strength."
+        return "Neutral flow — good for selling puts; collect premium in the range."
+    # long options
+    if bias == "bullish":
+        return "Bullish flow supports long calls / pressures long puts."
+    if bias == "bearish":
+        return "Bearish flow supports long puts / pressures long calls."
+    return "Neutral flow — no strong directional edge right now."
+
+async def fetch_flow(symbol: str):
+    """Latest directional-flow row for a ticker from OptionWhales (searches recent sessions). Cached 6h."""
+    symbol = symbol.upper()
+    now = datetime.now(timezone.utc)
+    fc = await db.flow_cache.find_one({"symbol": symbol})
+    if fc and (now - datetime.fromisoformat(fc["fetched_at"])) < timedelta(hours=6):
+        return fc.get("row"), fc.get("session")
+    prices = await fetch_daily(symbol)
+    sessions = [p["date"] for p in reversed(prices[-5:])]
+    found, sess = None, None
+    for s in sessions:
+        try:
+            data = _ow_get(f"/v1/flow/{s}")
+        except HTTPException:
+            continue
+        for r in (data.get("rankings") or []):
+            if (r.get("ticker") or "").upper() == symbol:
+                found, sess = r, data.get("session", s)
+                break
+        if found:
+            break
+    await db.flow_cache.update_one({"symbol": symbol},
+                                   {"$set": {"symbol": symbol, "fetched_at": now.isoformat(), "row": found, "session": sess}},
+                                   upsert=True)
+    return found, sess
+
+@api_router.get("/flow/{symbol}")
+async def get_flow(symbol: str, strategy: str = "covered_call", user: dict = Depends(get_current_user)):
+    row, sess = await fetch_flow(symbol)
+    if not row:
+        return {"available": False, "ticker": symbol.upper(),
+                "message": "No directional-flow signal ranked for this ticker in recent sessions."}
+    ks = []
+    for k in (row.get("key_strikes") or "").split(";"):
+        try:
+            ks.append(float(k))
+        except Exception:
+            pass
+    return {
+        "available": True, "ticker": symbol.upper(), "session": sess,
+        "intent_label": row.get("intent_label"),
+        "intent_primary": row.get("intent_primary"),
+        "intent_modifiers": row.get("intent_modifiers"),
+        "direction_bias": row.get("direction_bias"),
+        "confidence_pct": round((row.get("intent_confidence") or 0) * 100, 1),
+        "net_delta": row.get("net_delta_last"),
+        "net_gamma": row.get("net_gamma_last"),
+        "short_term": (row.get("short_term_dominance") or 0) > 0.5,
+        "long_dated_bias": row.get("long_dated_bias"),
+        "key_strikes": ks[:6],
+        "read": _flow_read(row, strategy),
     }
 
 # ---------------- AI insights ----------------

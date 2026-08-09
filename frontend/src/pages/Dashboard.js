@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo } from "react";
+import { Link } from "react-router-dom";
 import { api } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { money, strategyLabel, toneClasses, moneynessClasses } from "@/lib/format";
@@ -7,7 +8,7 @@ import PositionDetail from "@/components/PositionDetail";
 import AlertsBar from "@/components/AlertsBar";
 import AlertHistory from "@/components/AlertHistory";
 import { Button } from "@/components/ui/button";
-import { LineChart, Plus, LogOut, TrendingUp, TrendingDown, Wallet, Activity, RefreshCw, BellRing, ArrowUpRight, ArrowDownRight } from "lucide-react";
+import { LineChart, Plus, LogOut, TrendingUp, TrendingDown, Wallet, Activity, RefreshCw, BellRing, ArrowUpRight, ArrowDownRight, Search } from "lucide-react";
 import { toast } from "sonner";
 
 export default function Dashboard() {
@@ -61,6 +62,9 @@ export default function Dashboard() {
             <span className="font-mono font-semibold tracking-tight">OPTIONS<span className="text-emerald-400">DESK</span></span>
           </div>
           <div className="flex items-center gap-3">
+            <Link to="/finder" data-testid="finder-link" className="flex items-center gap-1.5 text-sm text-zinc-400 hover:text-white transition-colors">
+              <Search className="h-4 w-4" /> <span className="hidden sm:inline">Finder</span>
+            </Link>
             <button data-testid="refresh-btn" onClick={load} className="text-zinc-500 hover:text-white transition-colors">
               <RefreshCw className="h-4 w-4" />
             </button>
