@@ -42,6 +42,13 @@
 - `GET /api/positions/{pid}/levels` with 6h Mongo cache (respects 25/day free limit). AI insight now cites specific price levels.
 - Frontend `TradeLevels.js` panel; GEX fields in the position dialog. Tested 100% (iteration_2), call-wall strike-cap bug fixed.
 
+## Implemented (2026-08-09) — OptionWhales data + Price Alerts
+- Switched data layer from Alpha Vantage to **OptionWhales** (`api.optionwhales.io`, `X-API-Key`): live quotes, daily OHLC candles (feed technicals), and **real GEX** (`/v1/gex/{session}/{ticker}/levels` → call wall / put wall / gamma flip / max pain). Session derived from last daily-candle date; 6h/10min Mongo caches.
+- `POST /api/positions/{pid}/gex` auto-fills real GEX onto a position ("Live GEX" button); levels blend it in.
+- **Price alerts**: per-position `alert_upper` (sell calls) / `alert_lower` (buy back) + `alerts_enabled`; `GET /api/alerts/scan` compares live price to levels.
+- Frontend `AlertsBar` (bell, auto-scan interval, mute, scan-now) with **audible** Web-Audio chime + **visual** toast, pulsing banner, count badge, and highlighted position rows. "Arm Alerts" button sets alerts from computed sell/buy-back levels.
+- Hardened `_ow_get` against non-200s. Tested 100% (iteration_3, 36/36 backend).
+
 ## Backlog / Remaining
 - P1: Add Alpha Vantage API key to enable live quotes + auto-refresh marks.
 - P1: Roll workflow — one-click "close & open new" that clones a position with new strike/expiry.

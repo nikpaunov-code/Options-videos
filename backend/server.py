@@ -304,6 +304,10 @@ def _ow_headers():
 
 def _ow_get(path: str, params: dict | None = None):
     r = requests.get(f"{OW_BASE}{path}", headers=_ow_headers(), params=params or {}, timeout=25)
+    if r.status_code == 429:
+        raise HTTPException(status_code=429, detail="Market data rate limit reached. Try again shortly.")
+    if r.status_code >= 400:
+        raise HTTPException(status_code=502, detail=f"Market data provider error ({r.status_code}).")
     try:
         return r.json()
     except Exception:
