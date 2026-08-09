@@ -1,0 +1,32 @@
+{
+  "summary": "Iter-8: Emergent Google sign-in added ALONGSIDE existing JWT email/password auth. Backend 11/11 pytest passing (/app/backend/tests/test_google_auth.py): POST /auth/login admin@optionsdesk.com/admin123 -> 200 with access_token+user; wrong password -> 401; GET /auth/me with Bearer -> 200 (email, role=admin, picture field present); no creds -> 401; POST /auth/register creates new user; GET /positions -> 401 without creds and 200 (returns list) with JWT. New POST /auth/session: missing X-Session-ID -> 400 with 'Missing X-Session-ID header' detail; bogus X-Session-ID -> 401 (provider rejects). POST /auth/logout without creds -> 200 {ok:true}; with Bearer -> 200 and JWT remains valid (stateless, expected). Frontend (Playwright, 1920x1080): /login renders google-signin-btn ABOVE the 'OR EMAIL' divider with email-input, password-input, auth-submit-btn all visible. Admin login flow -> lands on / dashboard, AAPL position renders correctly ($5,566 total P/L, 2x $310 2026-09-19 41d MONITOR-ITM), od_token stored in localStorage (len 213), no broken API calls (only 1 expected 401 for pre-login /auth/me). Admin AAPL position UNMODIFIED (strike 310, expiry 2026-09-19, premium 4, current_option_price 9.5, cost_basis 280, alerts_enabled false).",
+  "backend_issues": { "critical": [], "minor": [] },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_google_auth.py",
+    "/app/test_reports/pytest/iter8.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py get_current_user checks user_sessions FIRST then JWT — good order, but jwt.decode is wrapped in try/except that raises 401 on any InvalidTokenError; if a Google session_token happens to also decode as a bogus JWT (extremely unlikely), the ordering saves us. Fine as-is.",
+    "POST /auth/logout does NOT invalidate JWT tokens (they are stateless) — after logout with a Bearer JWT, /auth/me still returns 200 with that token until it expires (7 days). This is expected for JWT but worth documenting for security-minded users. For Google session tokens, logout DOES delete the user_sessions doc so subsequent requests will 401 — correct.",
+    "response.set_cookie in /auth/session uses samesite='none' + secure=True which is correct for cross-site OAuth callback; ensure the preview domain serves over HTTPS (it does).",
+    "CORSMiddleware allow_origins uses os.environ.get('FRONTEND_URL', 'http://localhost:3000') as default — with allow_credentials=True this is safe but if FRONTEND_URL is not set in prod, cross-origin browser requests from the preview domain would be blocked. Consider using a regex or an explicit list.",
+    "AuthContext.js initial /auth/me call fires even when no od_token exists (no Google cookie either) and always logs one 401 to the browser console on first load — cosmetic; could guard with `if (token || document.cookie.includes('session_token'))` but harmless.",
+    "server.py now 1131 lines — well over the 700-line refactor threshold flagged in iter-7. Same recommendation stands: split into routers/auth.py, routers/positions.py, routers/screener.py, routers/levels.py."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_google_auth.py"
+  ],
+  "success_rate": { "backend": "100% (11/11)", "frontend": "100%" },
+  "test_credentials": "admin@optionsdesk.com / admin123 — used as-is. Admin AAPL position untouched.",
+  "seed_data_creation": "None. One TEST_ prefixed user created via /auth/register (test_google_auth_<uuid>@example.com) — not cleaned up but harmless; can be pruned by DELETE FROM users WHERE email LIKE 'test_google_auth_%'.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Auth now dual-path: (1) JWT via /auth/login (localStorage 'od_token' + Authorization Bearer, stateless, /auth/logout does NOT invalidate); (2) Google session via /auth/session (X-Session-ID header from Emergent redirect, stored in db.user_sessions with 7-day expiry, delivered via httpOnly Secure SameSite=None session_token cookie, /auth/logout DOES delete the session doc). get_current_user resolves session_token first, then falls back to JWT. axios has withCredentials:true so the cookie is sent automatically. Full Google OAuth cannot be tested headlessly — only backend contract (400 missing header, 401 invalid session) is verifiable. Testids: google-signin-btn, email-input, password-input, auth-submit-btn, toggle-mode-btn, auth-error, auth-form.",
+  "rca of the issue": "N/A — feature works as spec'd. Zero regressions on the 100%-passing email/password path."
+}

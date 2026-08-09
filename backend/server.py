@@ -5,7 +5,7 @@ import os
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-from fastapi import FastAPI, APIRouter, HTTPException, Request, Depends
+from fastapi import FastAPI, APIRouter, HTTPException, Request, Depends, Response
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field, EmailStr, BeforeValidator, ConfigDict
@@ -63,9 +63,30 @@ async def get_current_user(request: Request) -> dict:
     if auth_header.startswith("Bearer "):
         token = auth_header[7:]
     if not token:
+        token = request.cookies.get("session_token")
+    if not token:
         token = request.cookies.get("access_token")
     if not token:
         raise HTTPException(status_code=401, detail="Not authenticated")
+
+    # 1) Emergent Google session token (looked up in user_sessions)
+    sess = await db.user_sessions.find_one({"session_token": token})
+    if sess:
+        expires_at = sess.get("expires_at")
+        if isinstance(expires_at, str):
+            expires_at = datetime.fromisoformat(expires_at)
+        if expires_at and expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at and expires_at < datetime.now(timezone.utc):
+            raise HTTPException(status_code=401, detail="Session expired")
+        user = await db.users.find_one({"_id": ObjectId(sess["user_id"])})
+        if not user:
+            raise HTTPException(status_code=401, detail="User not found")
+        user["_id"] = str(user["_id"])
+        user.pop("password_hash", None)
+        return user
+
+    # 2) JWT (email/password users)
     try:
         payload = jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
         user = await db.users.find_one({"_id": ObjectId(payload["sub"])})
@@ -251,10 +272,57 @@ async def login(body: LoginInput):
 
 @api_router.get("/auth/me")
 async def me(user: dict = Depends(get_current_user)):
-    return {"id": user["_id"], "email": user["email"], "name": user.get("name", "Trader"), "role": user.get("role", "user")}
+    return {"id": user["_id"], "email": user["email"], "name": user.get("name", "Trader"),
+            "role": user.get("role", "user"), "picture": user.get("picture")}
+
+@api_router.post("/auth/session")
+async def create_google_session(request: Request, response: Response):
+    session_id = request.headers.get("X-Session-ID")
+    if not session_id:
+        raise HTTPException(status_code=400, detail="Missing X-Session-ID header")
+    try:
+        r = requests.get("https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data",
+                         headers={"X-Session-ID": session_id}, timeout=15)
+    except Exception:
+        raise HTTPException(status_code=502, detail="Auth provider unavailable")
+    if r.status_code != 200:
+        raise HTTPException(status_code=401, detail="Invalid or expired session")
+    data = r.json()
+    email = (data.get("email") or "").lower()
+    if not email:
+        raise HTTPException(status_code=401, detail="No email in session data")
+    now = datetime.now(timezone.utc)
+    existing = await db.users.find_one({"email": email})
+    if existing:
+        uid = str(existing["_id"])
+        await db.users.update_one({"_id": existing["_id"]},
+                                  {"$set": {"name": data.get("name", existing.get("name", "Trader")),
+                                            "picture": data.get("picture")}})
+    else:
+        res = await db.users.insert_one({"email": email, "name": data.get("name", "Trader"),
+                                         "picture": data.get("picture"), "role": "user",
+                                         "auth": "google", "created_at": now.isoformat()})
+        uid = str(res.inserted_id)
+    token = data["session_token"]
+    expires = now + timedelta(days=7)
+    await db.user_sessions.insert_one({"user_id": uid, "session_token": token,
+                                       "expires_at": expires.isoformat(), "created_at": now.isoformat()})
+    response.set_cookie("session_token", token, httponly=True, secure=True,
+                        samesite="none", path="/", max_age=7 * 24 * 3600)
+    return {"access_token": token,
+            "user": {"id": uid, "email": email, "name": data.get("name", "Trader"),
+                     "picture": data.get("picture"), "role": "user"}}
 
 @api_router.post("/auth/logout")
-async def logout(user: dict = Depends(get_current_user)):
+async def logout(request: Request, response: Response):
+    token = None
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        token = auth_header[7:]
+    token = token or request.cookies.get("session_token")
+    if token:
+        await db.user_sessions.delete_one({"session_token": token})
+    response.delete_cookie("session_token", path="/")
     return {"ok": True}
 
 # ---------------- Position routes ----------------

@@ -8,11 +8,11 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null); // null = checking, false = logged out, object = logged in
 
   useEffect(() => {
+    if ((window.location.hash || "").includes("session_id=")) return; // OAuth callback handles it
     const token = localStorage.getItem("od_token");
-    if (!token) { setUser(false); return; }
     api.get("/auth/me")
       .then((r) => setUser(r.data))
-      .catch(() => { localStorage.removeItem("od_token"); setUser(false); });
+      .catch(() => { if (token) localStorage.removeItem("od_token"); setUser(false); });
   }, []);
 
   const finishAuth = (data) => {
