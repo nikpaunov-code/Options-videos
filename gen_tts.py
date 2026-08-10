@@ -19,17 +19,21 @@ TUTORIAL = (
 PROMO = (
     "In the markets, patience is a strategy. And precision is an edge. "
     "Meet OptionsDesk — the command center for covered calls and cash-secured puts. "
-    "Know exactly when to buy back, and when to sell again. "
-    "Real gamma walls. Live implied-volatility roll math. Earnings warnings before you ever sell a contract. "
+    "See every position at a glance: moneyness, profit, and days to expiry, all in one clean view. "
+    "Know exactly when to buy back, and exactly when to sell again — with concrete price levels, not guesswork. "
+    "Read real gamma walls, and run live implied-volatility roll math. "
+    "And get earnings warnings before you ever sell a contract. "
     "Find the highest-yielding option with the lowest risk of assignment, in a single click. "
-    "And when price reaches your level — you will hear it. "
-    "This is not guesswork. This is a plan. "
+    "Set your levels, and let the desk watch the tape — when price reaches your target, you will hear it. "
+    "Whether you're harvesting weekly premium or defending a covered call that went in the money, "
+    "OptionsDesk keeps you a step ahead. "
+    "This is not luck. This is a plan. "
     "OptionsDesk. Harvest premium, without getting run over."
 )
 
 async def main():
     tts = OpenAITextToSpeech(api_key=os.getenv("EMERGENT_LLM_KEY"))
-    for name, text in [("tutorial", TUTORIAL), ("promo", PROMO)]:
+    for name, text in [("promo", PROMO)]:
         audio = await tts.generate_speech(text=text, model="tts-1-hd", voice="onyx", speed=0.92)
         out = f"/app/media/audio/{name}.mp3"
         with open(out, "wb") as f:

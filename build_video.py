@@ -156,11 +156,14 @@ TUTORIAL = [
 PROMO = [
     ("02_dashboard", "In the markets, patience is a strategy. And precision is an edge."),
     ("01_login", "Meet OptionsDesk — the command center for covered calls and cash-secured puts."),
-    ("06_levels", "Know exactly when to buy back, and when to sell again."),
-    ("05_earnings", "Real gamma walls. Live-IV roll math. Earnings warnings before you ever sell a contract."),
+    ("04_detail_top", "See every position at a glance — moneyness, profit and days to expiry in one clean view."),
+    ("06_levels", "Know exactly when to buy back, and exactly when to sell again — with concrete price levels."),
+    ("07_rollsim", "Read real gamma walls, and run live implied-volatility roll math."),
+    ("05_earnings", "Get earnings warnings before you ever sell a contract."),
     ("10_finder_results", "Find the highest-yielding option with the lowest risk of assignment, in a single click."),
-    ("08_alerts", "And when price reaches your level — you will hear it."),
-    ("04_detail_top", "This is not guesswork. This is a plan."),
+    ("08_alerts", "Set your levels — the desk watches the tape and, when price hits your target, you will hear it."),
+    ("02_dashboard", "Harvest weekly premium, or defend a covered call that went in the money — stay a step ahead."),
+    ("04_detail_top", "This is not luck. This is a plan."),
     ("__end__", "Harvest premium, without getting run over."),
 ]
 
